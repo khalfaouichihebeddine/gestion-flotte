@@ -6,7 +6,7 @@ const authModel = require('../models/auth-model');
 const userModel = require('../models/user-model');
 
 const bcryptRounds = 12;
-const usage = 'Usage: node scripts/manage-user.js create <email> <admin|viewer> | disable <email>';
+const usage = 'Usage: node scripts/manage-user.js create <email> <admin|viewer|driver> [chauffeur name] | disable <email>';
 
 function readPassword() {
   const input = process.stdin;
@@ -53,10 +53,16 @@ function readPassword() {
 async function run() {
   const [command, emailArg, roleArg, ...extraArgs] = process.argv.slice(2);
   let email;
-  if (command === 'create' && !extraArgs.length) {
+  let chauffeurName = null;
+  if (command === 'create') {
     email = (emailArg || '').trim();
     if (!/^[^\s@]+@[^\s@]+$/.test(email)) throw new Error('Provide a valid email address.');
-    if (!['admin', 'viewer'].includes(roleArg)) throw new Error('Role must be admin or viewer.');
+    if (!['admin', 'viewer', 'driver'].includes(roleArg)) throw new Error('Role must be admin, viewer, or driver.');
+    if (roleArg !== 'driver' && extraArgs.length) throw new Error('A chauffeur name can only be provided for a driver.');
+    if (roleArg === 'driver' && extraArgs.length) {
+      chauffeurName = extraArgs.join(' ').trim();
+      if (!chauffeurName) throw new Error('Chauffeur name cannot be empty.');
+    }
   } else if (command === 'disable' && emailArg && !roleArg && !extraArgs.length) {
     email = emailArg.trim();
   } else {
@@ -71,10 +77,15 @@ async function run() {
   await authModel.ensureBootstrapAdmin();
 
   if (command === 'create') {
+    let chauffeurId = null;
+    if (chauffeurName) {
+      chauffeurId = await userModel.findChauffeurIdByName(chauffeurName);
+      if (!chauffeurId) throw new Error('No chauffeur found with that name.');
+    }
     const password = await readPassword();
     if (!password) throw new Error('Password cannot be empty.');
     const passwordHash = await bcrypt.hash(password, bcryptRounds);
-    const user = await userModel.create(email, passwordHash, roleArg);
+    const user = await userModel.create(email, passwordHash, roleArg, chauffeurId);
     console.log('Created ' + user.role + ' account for ' + user.email + '.');
     return;
   }

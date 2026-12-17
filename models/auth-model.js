@@ -3,11 +3,32 @@ const { pool } = require('./database');
 const userModel = require('./user-model');
 
 const bcryptRounds = 12;
+let dummyPasswordHashPromise;
+
+async function compareDummyPassword(password) {
+  if (!dummyPasswordHashPromise) {
+    dummyPasswordHashPromise = bcrypt.hash('nonexistent-account-password', bcryptRounds);
+  }
+  await bcrypt.compare(password, await dummyPasswordHashPromise);
+}
 
 async function authenticate(email, password) {
   if (typeof email !== 'string' || typeof password !== 'string') return null;
   const user = await userModel.findActiveByEmail(email);
-  if (!user || !(await bcrypt.compare(password, user.password_hash))) return null;
+  if (!user) {
+    await compareDummyPassword(password);
+    return null;
+  }
+
+  const isLocked = user.locked_until && new Date(user.locked_until).getTime() > Date.now();
+  const passwordMatches = await bcrypt.compare(password, user.password_hash);
+  if (isLocked || !passwordMatches) {
+    if (!isLocked) await userModel.recordFailedLogin(user.id);
+    return null;
+  }
+
+  const resetResult = await userModel.resetLoginFailures(user.id);
+  if (!resetResult.rowCount) return null;
   return { id: String(user.id), role: user.role };
 }
 

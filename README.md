@@ -40,6 +40,14 @@ Ouvrez [http://127.0.0.1:3000](http://127.0.0.1:3000) et connectez-vous avec les
 
 Les sessions sont stockées dans PostgreSQL (`app_sessions`) et la table est créée par la migration `003_app_sessions.sql`. Les réponses HTTP incluent les en-têtes Helmet, avec une politique CSP compatible avec les gestionnaires d’événements en ligne existants. L’API est limitée à 600 requêtes par adresse IP toutes les 15 minutes ; la connexion est limitée à 10 tentatives sur la même période.
 
+### Interface de saisie chauffeur
+
+Les conducteurs utilisent l’interface séparée `/saisie/` sur le même serveur. Elle réutilise la session HttpOnly `SameSite=Strict`, permet de choisir un véhicule actif, d’enregistrer le montant et le compteur, et d’afficher les dix dernières saisies du conducteur. Un administrateur définit le prix courant par litre dans la fiche de chaque véhicule ; les saisies chauffeur enregistrent une copie de ce prix et calculent les litres sans demander cette information au conducteur. Une modification ultérieure du prix s’applique uniquement aux nouvelles saisies. Les requêtes restent sur la même origine ; aucun jeton CSRF supplémentaire n’est utilisé avec la politique de cookie actuelle.
+
+La page `/saisie/` applique une CSP plus stricte que l’interface d’administration : scripts et styles doivent venir de la même origine, sans scripts, gestionnaires d’événements ou styles intégrés. Cette séparation conserve les gestionnaires en ligne historiques de l’administration sans les autoriser dans la nouvelle interface.
+
+L’application est installable depuis Chrome sur Android lorsqu’elle est servie en HTTPS. Son service worker met en cache uniquement la page et les ressources statiques de l’interface, jamais les réponses API. Les saisies à envoyer et les informations minimales nécessaires au choix hors ligne des véhicules sont stockées côté application dans IndexedDB, liées à l’identifiant du conducteur, et envoyées avec le même `client_uuid` après reconnexion. Un 401 conserve la file et demande une nouvelle connexion ; se déconnecter avec des saisies en attente demande confirmation et ne supprime pas la file.
+
 La migration `004_users.sql` crée les comptes avec les rôles `admin` et `viewer`. Au premier démarrage sans utilisateur, le compte `ADMIN_EMAIL` / `ADMIN_PASSWORD` défini dans `.env` est enregistré avec un hash bcrypt. Les lecteurs peuvent consulter les données, mais toutes les méthodes d’écriture nécessitent un administrateur. Les comptes se créent ou se désactivent depuis un terminal interactif :
 
 ```bash

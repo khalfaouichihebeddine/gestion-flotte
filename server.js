@@ -20,8 +20,11 @@ const { pool } = require('./models/database');
 const PgSessionStore = connectPgSimple(session);
 const authRoutes = require('./routes/auth-routes');
 const dataRoutes = require('./routes/data-routes');
+const driverRoutes = require('./routes/driver-routes');
+const adminDriverRoutes = require('./routes/admin-driver-routes');
 const healthRoutes = require('./routes/health-routes');
 const pageRoutes = require('./routes/page-routes');
+const { refreshSessionCookie } = require('./middleware/refresh-session-cookie');
 const authModel = require('./models/auth-model');
 const port = Number(process.env.PORT || 3000);
 const cookieSecure = process.env.COOKIE_SECURE === 'true';
@@ -58,11 +61,13 @@ app.use(express.json({ limit: '10mb' }));
 app.use(session({
   name: 'fleet.sid',
   secret: process.env.SESSION_SECRET,
-  store: new PgSessionStore({ pool, tableName: 'app_sessions' }),
+  store: new PgSessionStore({ pool, tableName: 'app_sessions', pruneSessionInterval: 15 * 60 }),
   resave: false,
   saveUninitialized: false,
+  rolling: true,
   cookie: { httpOnly: true, sameSite: 'strict', secure: cookieSecure, maxAge: 8 * 60 * 60 * 1000 }
 }));
+app.use(refreshSessionCookie);
 
 app.use('/', pageRoutes);
 app.use('/api', apiRateLimit);
@@ -70,6 +75,8 @@ app.use('/api/auth/login', loginRateLimit);
 app.use('/api/auth', authRoutes);
 app.use('/api/health', healthRoutes);
 app.use('/api/data', dataRoutes);
+app.use('/api/driver', driverRoutes);
+app.use('/api/admin', adminDriverRoutes);
 
 app.use((req, res) => res.status(404).json({ error: 'Ressource introuvable.' }));
 app.use((error, req, res, next) => {
@@ -90,7 +97,11 @@ async function start() {
   });
 }
 
-start().catch(error => {
-  console.error('Could not start the app:', error.message);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  start().catch(error => {
+    console.error('Could not start the app:', error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { app, start };

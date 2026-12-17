@@ -39,6 +39,12 @@ function validateRow(table, body) {
   if (table === 'chauffeurs' && Object.prototype.hasOwnProperty.call(body, 'nom')) {
     if (typeof body.nom !== 'string' || !body.nom.trim()) throw badRequest('Le nom du chauffeur est obligatoire.');
   }
+  if (table === 'chauffeurs' && Object.prototype.hasOwnProperty.call(body, 'email') &&
+      body.email != null && body.email !== '' &&
+      (typeof body.email !== 'string' || body.email !== body.email.trim() ||
+       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email))) {
+    throw badRequest('Adresse e-mail du chauffeur invalide.');
+  }
   if (table === 'vehicules') {
     if (Object.prototype.hasOwnProperty.call(body, 'matricule') && (typeof body.matricule !== 'string' || !body.matricule.trim())) {
       throw badRequest('Le matricule est obligatoire.');
@@ -53,6 +59,14 @@ function validateRow(table, body) {
     if (Object.prototype.hasOwnProperty.call(body, 'filiale') &&
         body.filiale != null && body.filiale !== '' && !validFiliales.includes(body.filiale)) {
       throw badRequest('Filiale invalide.');
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'prix_litre') &&
+        body.prix_litre != null && body.prix_litre !== '') {
+      const price = Number(body.prix_litre);
+      if (!Number.isFinite(price) || price <= 0 || price > 999999999.999 ||
+          Math.abs(price - Number(price.toFixed(3))) > 1e-9) {
+        throw badRequest('Le prix par litre doit être positif et comporter au plus 3 décimales.');
+      }
     }
   }
 

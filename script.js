@@ -5,6 +5,7 @@ let savedView = {}; try { savedView = JSON.parse(localStorage.getItem('flotte_vi
 const validTabs = ['dash', 'fiche', 'drv', 'hist', 'bk'];
 let S = emptyState(), H = [], tab = validTabs.includes(savedView.tab) ? savedView.tab : 'dash', fb = '', ed = null, edd = null, edr = null, op = null, cur = savedView.cur || null, kp = null, rn = null, q = '', rf = '', ff = '', fFrom = '', fTo = '', dl = null, sortBy = 'urg', histFilter = '', histSearch = '';
 let authenticated = false, loading = true, dataReady = false, saving = false, vehicleFormOpen = false, driverFormOpen = false, repairFormOpen = false, fuelFormOpen = false, ficheSection = null, rowMenu = null, statusFilter = '', statusFilterOpen = null, statusMenu = null;
+let currentRole = null, driverAccess = [], accessFormAction = null, accessChauffeurId = null, credentialCard = null, accessError = '', credentialMessage = '';
 let themePreference = 'auto';
 try { const savedTheme = localStorage.getItem('flotte_theme'); if (['auto', 'light', 'dark'].includes(savedTheme)) themePreference = savedTheme } catch (e) { }
 function setTheme(theme) {
@@ -25,7 +26,7 @@ const normalizeStatut = s => s === 'Panne' ? 'En panne' : STATUTS.includes(s) ? 
 const statutBadgeClass = s => ({ Actif: 'ok', 'Non actif': 'mu', 'En panne': 'er' }[normalizeStatut(s)] || 'ok');
 const statutBadge = s => '<span class="b ' + statutBadgeClass(s) + '">' + E(normalizeStatut(s)) + '</span>';
 const statusButtons = v => '<div class="status-btn-group" role="group" aria-label="Changer le statut">' + STATUTS.map(st => '<button type="button" class="s status-btn' + (v.st === st ? ' is-current is-' + statutBadgeClass(st) : '') + '" onclick="setVehicleStatus(\'' + v.id + '\',\'' + st + '\')"' + (v.st === st ? ' aria-pressed="true"' : ' aria-pressed="false"') + '>' + E(st) + '</button>').join('') + '</div>';
-const vehicleRow = (v, chauffeur_id) => ({ matricule: v.m, type: nullIfBlank(v.t), filiale: nullIfBlank(v.b), chauffeur_id, statut: normalizeStatut(v.st), visite_fin: nullIfBlank(v.vt), visite_debut: nullIfBlank(v.vt0), assurance_fin: nullIfBlank(v.as), assurance_debut: nullIfBlank(v.as0), taxe_fin: nullIfBlank(v.tx), taxe_debut: nullIfBlank(v.tx0), carte_fin: nullIfBlank(v.ci), carte_debut: nullIfBlank(v.ci0) });
+const vehicleRow = (v, chauffeur_id) => ({ matricule: v.m, type: nullIfBlank(v.t), filiale: nullIfBlank(v.b), chauffeur_id, statut: normalizeStatut(v.st), visite_fin: nullIfBlank(v.vt), visite_debut: nullIfBlank(v.vt0), assurance_fin: nullIfBlank(v.as), assurance_debut: nullIfBlank(v.as0), taxe_fin: nullIfBlank(v.tx), taxe_debut: nullIfBlank(v.tx0), carte_fin: nullIfBlank(v.ci), carte_debut: nullIfBlank(v.ci0), prix_litre: v.pl === '' || v.pl == null ? null : Number(v.pl) });
 const isoDate = d => {
   const s = blank(d).trim();
   if (!s) return '';
@@ -36,7 +37,7 @@ const isoDate = d => {
   }
   return s.slice(0, 10);
 };
-const appVehicle = (v, drivers = S.d) => ({ id: String(v.id), m: blank(v.matricule), t: blank(v.type), b: blank(v.filiale), c: blank(drivers.find(d => String(d.id) === String(v.chauffeur_id))?.n), st: normalizeStatut(v.statut), vt: isoDate(v.visite_fin), vt0: isoDate(v.visite_debut), as: isoDate(v.assurance_fin), as0: isoDate(v.assurance_debut), tx: isoDate(v.taxe_fin), tx0: isoDate(v.taxe_debut), ci: isoDate(v.carte_fin), ci0: isoDate(v.carte_debut) });
+const appVehicle = (v, drivers = S.d) => ({ id: String(v.id), m: blank(v.matricule), t: blank(v.type), b: blank(v.filiale), c: blank(drivers.find(d => String(d.id) === String(v.chauffeur_id))?.n), st: normalizeStatut(v.statut), vt: isoDate(v.visite_fin), vt0: isoDate(v.visite_debut), as: isoDate(v.assurance_fin), as0: isoDate(v.assurance_debut), tx: isoDate(v.taxe_fin), tx0: isoDate(v.taxe_debut), ci: isoDate(v.carte_fin), ci0: isoDate(v.carte_debut), pl: blank(v.prix_litre) });
 async function request(path, options = {}) {
   const response = await fetch(path, {
     ...options,
@@ -46,7 +47,7 @@ async function request(path, options = {}) {
   const result = response.status === 204 ? null : await response.json();
   if (!response.ok) {
     if (response.status === 401 && path !== '/api/auth/login') {
-      authenticated = false; loading = false; dataReady = false; S = emptyState(); R()
+      authenticated = false; currentRole = null; driverAccess = []; credentialCard = null; accessFormAction = null; loading = false; dataReady = false; S = emptyState(); R()
     }
     throw new Error(result && result.error ? result.error : 'Erreur réseau.');
   }
@@ -63,9 +64,14 @@ const mapHistory = rows => (rows || []).map(x => ({
   dt: blank(x.details)
 }));
 async function loadData() {
-  const [drivers, vehicles, repairs, fuel, history] = await Promise.all(['chauffeurs', 'vehicules', 'reparations', 'carburant', 'historique'].map(selectAll));
+  const accessRequest = currentRole === 'admin' ? request('/api/admin/chauffeurs/access') : Promise.resolve([]);
+  const [drivers, vehicles, repairs, fuel, history, access] = await Promise.all([
+    ...['chauffeurs', 'vehicules', 'reparations', 'carburant', 'historique'].map(selectAll),
+    accessRequest
+  ]);
+  driverAccess = access;
   S = {
-    d: drivers.map(x => ({ id: String(x.id), n: blank(x.nom), p: blank(x.telephone) })),
+    d: drivers.map(x => ({ id: String(x.id), n: blank(x.nom), p: blank(x.telephone), email: blank(x.email) })),
     v: vehicles.map(x => appVehicle(x, drivers.map(d => ({ id: d.id, n: d.nom })))),
     r: repairs.map(x => ({ id: String(x.id), v: String(x.vehicule_id), d: isoDate(x.date_reparation), p: blank(x.pieces), n: blank(x.num_piece), m: blank(x.montant), o: blank(x.observation) })),
     f: fuel.map(x => ({ id: String(x.id), v: String(x.vehicule_id), mo: blank(x.mois), l: blank(x.litres), a: blank(x.montant), i0: blank(x.index_debut), i1: blank(x.index_fin) }))
@@ -145,13 +151,20 @@ function R() {
   });
   if (vehicleFormOpen) { tg(); const dialog = $('#vehicleDialog'); if (dialog && !dialog.open) dialog.showModal() }
   if (tab === 'drv' && driverFormOpen) { const dialog = $('#driverDialog'); if (dialog && !dialog.open) dialog.showModal() }
+  if (tab === 'drv' && accessFormAction) { const dialog = $('#accessDialog'); if (dialog && !dialog.open) dialog.showModal() }
+  if (tab === 'drv' && credentialCard) { const dialog = $('#credentialDialog'); if (dialog && !dialog.open) dialog.showModal() }
   if (tab === 'fiche' && repairFormOpen) { const dialog = $('#repairDialog'); if (dialog && !dialog.open) dialog.showModal() }
   if (tab === 'fiche' && fuelFormOpen) { const dialog = $('#fuelDialog'); if (dialog && !dialog.open) dialog.showModal() }
 }
 function loginForm() { return '<div class="c auth"><div class="auth-head"><h2>Connexion</h2><p class="m">Connectez-vous pour accéder au suivi de la flotte.</p></div><form class="auth-form" onsubmit="login(event)"><label>Email<input id="loginEmail" type="email" autocomplete="username" placeholder="nom@entreprise.com" required></label><label>Mot de passe<input id="loginPassword" type="password" autocomplete="current-password" placeholder="••••••••" required></label><button class="p" type="submit">Se connecter</button><div class="err" id="loginError"></div></form></div>' }
 async function login(event) {
   event.preventDefault(); setStatus(''); const email = $('#loginEmail').value.trim(), password = $('#loginPassword').value;
-  try { await request('/api/auth/login', { method: 'POST', body: { email, password } }); await acceptSession() } catch (error) { $('#loginError').textContent = 'Connexion impossible : ' + (error.message || 'erreur réseau') }
+  try {
+    const session = await request('/api/auth/login', { method: 'POST', body: { email, password } });
+    if (session.role === 'driver') { window.location.assign('/saisie/'); return }
+    currentRole = session.role;
+    await acceptSession();
+  } catch (error) { $('#loginError').textContent = 'Connexion impossible : ' + (error.message || 'erreur réseau') }
 }
 async function acceptSession() {
   authenticated = true; loading = true; dataReady = false; R();
@@ -166,12 +179,19 @@ async function retryLoad() {
 async function logout() {
   try {
     await request('/api/auth/logout', { method: 'POST' });
-    authenticated = false; dataReady = false; S = emptyState(); setStatus(''); R()
+    authenticated = false; currentRole = null; driverAccess = []; credentialCard = null; accessFormAction = null; dataReady = false; S = emptyState(); setStatus(''); R()
   } catch (error) { setStatus('Déconnexion impossible : ' + (error.message || 'erreur réseau')) }
 }
 async function start() {
   R();
-  try { const session = await request('/api/auth/me'); if (session.authenticated) await acceptSession(); else { loading = false; R() } }
+  try {
+    const session = await request('/api/auth/me');
+    if (session.authenticated) {
+      if (session.role === 'driver') { window.location.assign('/saisie/'); return }
+      currentRole = session.role;
+      await acceptSession();
+    } else { loading = false; R() }
+  }
   catch (error) { loading = false; setStatus('Initialisation impossible : ' + (error.message || 'erreur inconnue')); R() }
 }
 const exportBtn = (fn, disabled, title) => '<button type="button" class="btn-export" onclick="' + fn + '"' + (disabled ? ' disabled' : '') + ' title="' + E(title) + '"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>Exporter Excel</span></button>';
@@ -382,6 +402,7 @@ function Veh() {
     '<label>Assurance - Date fin<input type="date" id="as" value="' + E(v.as || (ed ? '' : defaultYearEnd)) + '"></label>' +
     '<label>Taxe / vignette - Date fin<input type="date" id="tx" value="' + E(v.tx || (ed ? '' : defaultYearEnd)) + '"></label>' +
     '<label id="cil">Carte d’exploitation - Date fin<input type="date" id="ci" value="' + E(v.ci) + '"></label>' +
+    '<label>Prix carburant (DT/L)<input type="number" step="0.001" min="0.001" max="999999999.999" inputmode="decimal" id="vfp" value="' + E(v.pl) + '" placeholder="Défini par l’administrateur"></label>' +
     '<label>Compteur' + (compteur.editable ? ' initial' : ' actuel') + '<input type="number" step="1" min="1" id="vc" placeholder="Optionnel" value="' + E(compteur.value) + '"' + (compteur.editable ? '' : ' disabled title="Suivi consommation déjà commencé"') + '></label></div>' +
     '<div class="driver-actions"><button class="p" onclick="sv()">' + (ed ? 'Enregistrer' : 'Ajouter') + '</button> <button type="button" onclick="vehicleFormOpen=false;ed=null;R()">Annuler</button></div><div class="err" id="e"></div></dialog>';
   return f
@@ -400,7 +421,16 @@ async function sv() {
     compteurVal = Number(rawCompteur);
     if (!Number.isInteger(compteurVal) || compteurVal < 1) { $('#e').textContent = 'Le compteur doit être un nombre entier supérieur ou égal à 1.'; return }
   }
-  const o = { m, t: g('t'), b: g('b'), c: g('c'), st: normalizeStatut(g('st')), vt: g('vt'), as: g('as'), tx: g('tx'), ci: g('t') === 'Camion' ? g('ci') : '', vt0: current ? current.vt0 : '', as0: current ? current.as0 : '', tx0: current ? current.tx0 : '', ci0: current && g('t') === 'Camion' ? current.ci0 : '' };
+  let fuelPrice = null;
+  if (g('vfp') !== '') {
+    fuelPrice = Number(g('vfp'));
+    if (!Number.isFinite(fuelPrice) || fuelPrice <= 0 || fuelPrice > 999999999.999 ||
+        Math.abs(fuelPrice - Number(fuelPrice.toFixed(3))) > 1e-9) {
+      $('#e').textContent = 'Le prix par litre doit être positif et comporter au plus 3 décimales.';
+      return;
+    }
+  }
+  const o = { m, t: g('t'), b: g('b'), c: g('c'), st: normalizeStatut(g('st')), vt: g('vt'), as: g('as'), tx: g('tx'), ci: g('t') === 'Camion' ? g('ci') : '', vt0: current ? current.vt0 : '', as0: current ? current.as0 : '', tx0: current ? current.tx0 : '', ci0: current && g('t') === 'Camion' ? current.ci0 : '', pl: fuelPrice };
   const chauffeur_id = driverIdFor(o.c); if (o.c && !chauffeur_id) { $('#e').textContent = 'Le chauffeur sélectionné est introuvable. Ajoutez-le dans l’onglet Chauffeurs.'; return }
   const row = vehicleRow(o, chauffeur_id), id = ed, result = await save(() => id ? updateOne('vehicules', id, row) : insertOne('vehicules', row), 'Enregistrement du véhicule', '#e'); if (!result.ok) return;
   if (id) Object.assign(vf(id), appVehicle(result.data)); else S.v.push(appVehicle(result.data));
@@ -596,20 +626,145 @@ function dc(n) {
   if (!n) return '<span class="no">—</span>'; const d = dd(n); if (!d) return E(n);
   return '<button class="s driver-pill" onclick="op=op===\'' + d.id + '\'?null:\'' + d.id + '\';R()">' + E(n) + '</button>' + (op === d.id ? '<div class="m driver-phone"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg> ' + (d.p ? '<a href="tel:' + E(d.p.replace(/[^\d+]/g, '')) + '">' + E(d.p) + '</a>' : 'pas de numéro') + '</div>' : '')
 }
+const driverAccount = id => driverAccess.find(account => String(account.chauffeur_id) === String(id));
+const COMMON_DRIVER_PASSWORDS = ['12345678', 'password', 'azerty123'];
+function driverPasswordStrength(password) {
+  if (!password) return 'Minimum 8 caractères. Évitez les mots de passe courants.';
+  if (COMMON_DRIVER_PASSWORDS.includes(password.toLowerCase())) return 'Trop courant : choisissez un autre mot de passe.';
+  if (password.length < 8) return 'Faible · 8 caractères minimum.';
+  const score = [
+    password.length >= 12,
+    /[a-z]/.test(password) && /[A-Z]/.test(password),
+    /\d/.test(password),
+    /[^a-zA-Z0-9]/.test(password)
+  ].filter(Boolean).length;
+  return score >= 3 ? 'Fort' : score >= 2 ? 'Correct' : 'Faible · ajoutez des caractères variés.';
+}
+function showDriverPasswordStrength() {
+  const hint = $('#accessPasswordStrength'), input = $('#accessPassword');
+  if (hint && input) hint.textContent = driverPasswordStrength(input.value);
+}
+function generateDriverPassword() {
+  const words = ['Nuage', 'Panda', 'Bateau', 'Maman', 'Tasse', 'Ruche', 'Nacre', 'Barque', 'Canard', 'Cabane', 'Banane', 'Carafe', 'Sauna', 'Rame', 'Ecran', 'Ananas', 'Terre', 'Herbe', 'Vague', 'Pave', 'Bague', 'Sacre', 'Vache', 'Vanne', 'Marne', 'Cendre', 'Brume', 'Aube', 'Mousse', 'Robe', 'Cave', 'Arbre'];
+  const cryptoApi = window.crypto;
+  if (!cryptoApi || !cryptoApi.getRandomValues) { accessError = 'Génération indisponible sur cet appareil.'; R(); return }
+  const random = new Uint32Array(3);
+  cryptoApi.getRandomValues(random);
+  const word = words[random[0] % words.length] + words[random[1] % words.length];
+  let number = random[2], digits = '';
+  for (let index = 0; index < 3; index++) { digits += String(number % 8 + 2); number = Math.floor(number / 8) }
+  const input = $('#accessPassword');
+  if (input) input.value = word + digits;
+  accessError = '';
+  showDriverPasswordStrength();
+}
+function openDriverAccessForm(id, action) {
+  accessChauffeurId = String(id);
+  accessFormAction = action;
+  accessError = '';
+  R();
+}
+function closeDriverAccessForm() {
+  accessFormAction = null;
+  accessChauffeurId = null;
+  accessError = '';
+  R();
+}
+async function saveDriverAccess(event) {
+  event.preventDefault();
+  const id = accessChauffeurId, password = $('#accessPassword').value;
+  const isCreate = accessFormAction === 'create';
+  const email = isCreate ? $('#accessEmail').value.trim() : null;
+  const url = '/api/admin/chauffeurs/' + encodeURIComponent(id) + '/access' + (isCreate ? '' : '/reset');
+  const body = isCreate ? { email, password } : { password };
+  try {
+    const result = await request(url, { method: 'POST', body });
+    const chauffeur = S.d.find(driver => String(driver.id) === String(id));
+    if (chauffeur) chauffeur.email = result.email;
+    const account = { chauffeur_id: id, email: result.email, active: true };
+    const index = driverAccess.findIndex(item => String(item.chauffeur_id) === String(id));
+    if (index < 0) driverAccess.push(account); else driverAccess[index] = account;
+    credentialCard = {
+      name: chauffeur ? chauffeur.n : '',
+      phone: chauffeur ? chauffeur.p : '',
+      url: window.location.origin + '/saisie/',
+      email: result.email,
+      password: result.password,
+      isCreate
+    };
+    accessFormAction = null;
+    accessChauffeurId = null;
+    accessError = '';
+    credentialMessage = '';
+    R();
+  } catch (error) {
+    accessError = error.message || 'Impossible d’enregistrer le mot de passe.';
+    R();
+  }
+}
+async function setDriverAccessEnabled(id, enabled) {
+  const action = enabled ? 'enable' : 'disable';
+  if (!enabled && !window.confirm('Désactiver cet accès ? Le chauffeur sera immédiatement déconnecté.')) return;
+  try {
+    const response = await request('/api/admin/chauffeurs/' + encodeURIComponent(id) + '/access/' + action, { method: 'POST' });
+    const account = driverAccount(id);
+    if (account) account.active = enabled;
+    else if (enabled) driverAccess.push({ chauffeur_id: String(id), email: response.email, active: true });
+    R();
+  } catch (error) {
+    setStatus('Modification de l’accès impossible : ' + (error.message || 'erreur réseau'));
+  }
+}
+function closeCredentialCard() {
+  credentialCard = null;
+  credentialMessage = '';
+  R();
+}
+async function copyDriverCredentials() {
+  const card = credentialCard;
+  if (!card) return;
+  try {
+    await navigator.clipboard.writeText('Chauffeur : ' + card.name + '\nApplication : ' + card.url + '\nE-mail : ' + card.email + '\nMot de passe : ' + card.password);
+    credentialMessage = 'Identifiants copiés.';
+  } catch (error) {
+    credentialMessage = 'Copie impossible sur cet appareil.';
+  }
+  R();
+}
+function printDriverCredentialCard() {
+  if (!credentialCard) return;
+  const card = credentialCard, printWindow = window.open('', '_blank');
+  if (!printWindow) { credentialMessage = 'Autorisez les fenêtres contextuelles pour imprimer la fiche.'; R(); return }
+  printWindow.opener = null;
+  printWindow.document.write('<!doctype html><html lang="fr"><meta charset="utf-8"><title>Accès chauffeur</title><style>body{font:16px Arial,sans-serif;max-width:520px;margin:40px auto;padding:24px;border:1px solid #bbb}h1{font-size:22px}p{line-height:1.6}.password{font-size:22px;font-weight:bold;letter-spacing:1px}</style><h1>Accès chauffeur</h1><p>Nom : ' + E(card.name) + '<br>Application : ' + E(card.url) + '<br>E-mail : ' + E(card.email) + '</p><p>Mot de passe<br><span class="password">' + E(card.password) + '</span></p>');
+  printWindow.document.close();
+  printWindow.focus();
+  printWindow.print();
+}
 function Drv() {
   const d = edd ? S.d.find(x => x.id === edd) || {} : {};
-  const fields = '<div class="g driver-fields"><label>Nom<input id="dn" value="' + E(d.n) + '"></label><label>Numéro de téléphone<input id="dp" type="tel" value="' + E(d.p) + '"></label></div>';
+  const fields = '<div class="g driver-fields"><label>Nom<input id="dn" value="' + E(d.n) + '"></label><label>Numéro de téléphone<input id="dp" type="tel" value="' + E(d.p) + '"></label><label>E-mail<input id="de" type="email" autocomplete="email" value="' + E(d.email) + '"></label></div>';
   const actions = '<div class="driver-actions"><button class="p" onclick="sd()">' + (edd ? 'Enregistrer' : 'Ajouter') + '</button> <button type="button" onclick="driverFormOpen=false;edd=null;R()">Annuler</button></div><div class="err" id="e"></div>';
   const dialog = driverFormOpen ? '<dialog id="driverDialog" class="driver-dialog" oncancel="driverFormOpen=false;edd=null;R()"><h2>' + (edd ? 'Modifier le chauffeur' : 'Ajouter un chauffeur') + '</h2>' + fields + actions + '</dialog>' : '';
   const L = S.d.slice().sort((a, b) => a.n.localeCompare(b.n));
-  return '<div class="c"><div class="card-head"><h2>Chauffeurs <span class="count-pill">' + L.length + '</span></h2><div class="card-actions">' + exportBtn('exportDriversExcel()', !L.length, 'Exporter la liste des chauffeurs en Excel') + '<button class="p" onclick="edd=null;driverFormOpen=true;R()">Ajouter un chauffeur</button></div></div>' + (L.length ? '<div class="sc"><table><tr><th>Nom</th><th>Numéro</th><th>Véhicule(s)</th><th></th></tr>' + L.map(x => '<tr><td><b>' + E(x.n) + '</b></td><td>' + (x.p ? '<a href="tel:' + E(x.p.replace(/[^\d+]/g, '')) + '">' + E(x.p) + '</a>' : '<span class="no">—</span>') + '</td><td>' + (S.v.filter(v => v.c === x.n).map(v => '<span class="tag">' + E(v.m) + '</span>').join(' ') || '<span class="no">—</span>') + '</td><td style="white-space:nowrap"><button class="s" onclick="edd=\'' + x.id + '\';driverFormOpen=true;R()">Modifier</button> <button class="s" onclick="xr(\'' + x.id + '\',\'d\')">' + (dl === x.id ? 'Confirmer ?' : 'Supprimer') + '</button></td></tr>').join('') + '</table></div>' : '<div class="m">Aucun chauffeur.</div>') + '</div>' + dialog
+  const accessForm = accessFormAction && accessChauffeurId ? (() => {
+    const target = S.d.find(driver => String(driver.id) === String(accessChauffeurId)) || {};
+    const targetAccount = driverAccount(accessChauffeurId);
+    const creating = accessFormAction === 'create';
+    const emailField = creating
+      ? '<label>E-mail du chauffeur<input id="accessEmail" type="email" autocomplete="email" required value="' + E(target.email) + '"></label>'
+      : '<p class="m">E-mail de connexion actuel : <b>' + E(targetAccount ? targetAccount.email : target.email) + '</b>' + (target.email && targetAccount && target.email !== targetAccount.email ? '<br>L’e-mail du chauffeur (' + E(target.email) + ') sera utilisé après la réinitialisation.' : '') + '</p>';
+    return '<dialog id="accessDialog" class="driver-dialog" oncancel="closeDriverAccessForm()"><form onsubmit="saveDriverAccess(event)"><h2>' + (creating ? 'Créer l’accès chauffeur' : 'Réinitialiser le mot de passe') + '</h2>' + emailField + '<label>Mot de passe<input id="accessPassword" type="password" minlength="8" maxlength="72" autocomplete="new-password" required oninput="showDriverPasswordStrength()"></label><small class="m" id="accessPasswordStrength" aria-live="polite">Minimum 8 caractères. Évitez les mots de passe courants.</small><button type="button" class="s" onclick="generateDriverPassword()">Générer</button><div class="err">' + E(accessError) + '</div><div class="driver-actions"><button class="p" type="submit">Enregistrer</button><button type="button" onclick="closeDriverAccessForm()">Annuler</button></div></form></dialog>';
+  })() : '';
+  const credentials = credentialCard ? '<dialog id="credentialDialog" class="driver-dialog credential-dialog" oncancel="closeCredentialCard()"><h2>' + (credentialCard.isCreate ? 'Accès chauffeur créé' : 'Mot de passe réinitialisé') + '</h2><p><b>' + E(credentialCard.name) + '</b></p><p>Application : <a href="' + E(credentialCard.url) + '">' + E(credentialCard.url) + '</a><br>E-mail : ' + E(credentialCard.email) + '<br>Mot de passe : <strong>' + E(credentialCard.password) + '</strong></p><p class="m">Ce mot de passe ne sera plus affichable. Utilisez Réinitialiser pour en définir un nouveau.</p><div class="driver-actions"><button type="button" class="s" onclick="copyDriverCredentials()">Copier</button><button type="button" class="s" onclick="printDriverCredentialCard()">Imprimer la fiche</button>' + (credentialCard.phone ? '<a class="s" href="https://wa.me/' + E(credentialCard.phone.replace(/\D/g, '')) + '" target="_blank" rel="noopener noreferrer">WhatsApp</a>' : '') + '<button type="button" onclick="closeCredentialCard()">Fermer</button></div><div class="m" aria-live="polite">' + E(credentialMessage) + '</div></dialog>' : '';
+  return '<div class="c"><div class="card-head"><h2>Chauffeurs <span class="count-pill">' + L.length + '</span></h2><div class="card-actions">' + exportBtn('exportDriversExcel()', !L.length, 'Exporter la liste des chauffeurs en Excel') + '<button class="p" onclick="edd=null;driverFormOpen=true;R()">Ajouter un chauffeur</button></div></div>' + (L.length ? '<div class="sc"><table><tr><th>Nom</th><th>Numéro</th><th>E-mail</th><th>Véhicule(s)</th>' + (currentRole === 'admin' ? '<th>Accès</th>' : '') + '<th></th></tr>' + L.map(x => { const xAccount = driverAccount(x.id); return '<tr><td><b>' + E(x.n) + '</b></td><td>' + (x.p ? '<a href="tel:' + E(x.p.replace(/[^\d+]/g, '')) + '">' + E(x.p) + '</a>' : '<span class="no">—</span>') + '</td><td>' + (x.email ? '<a href="mailto:' + E(x.email) + '">' + E(x.email) + '</a>' : '<span class="no">—</span>') + '</td><td>' + (S.v.filter(v => v.c === x.n).map(v => '<span class="tag">' + E(v.m) + '</span>').join(' ') || '<span class="no">—</span>') + '</td>' + (currentRole === 'admin' ? '<td><span class="driver-access-status">' + (xAccount ? (xAccount.active ? 'Accès actif' : 'Accès désactivé') : 'Aucun accès') + (xAccount ? '<br>' + E(xAccount.email) : '') + '</span><br>' + (xAccount ? (xAccount.active ? '<button class="s" onclick="openDriverAccessForm(\'' + x.id + '\',\'reset\')">Réinitialiser le mot de passe</button> <button class="s" onclick="setDriverAccessEnabled(\'' + x.id + '\',false)">Désactiver</button>' : '<button class="s" onclick="openDriverAccessForm(\'' + x.id + '\',\'reset\')">Réinitialiser le mot de passe</button> <button class="s" onclick="setDriverAccessEnabled(\'' + x.id + '\',true)">Réactiver</button>') : '<button class="s" onclick="openDriverAccessForm(\'' + x.id + '\',\'create\')">Créer l’accès</button>') + '</td>' : '') + '<td style="white-space:nowrap"><button class="s" onclick="edd=\'' + x.id + '\';driverFormOpen=true;R()">Modifier</button> <button class="s" onclick="xr(\'' + x.id + '\',\'d\')">' + (dl === x.id ? 'Confirmer ?' : 'Supprimer') + '</button></td></tr>' }).join('') + '</table></div>' : '<div class="m">Aucun chauffeur.</div>') + '</div>' + dialog + accessForm + credentials
 }
 function exportDriversExcel() {
   const L = S.d.slice().sort((a, b) => a.n.localeCompare(b.n));
   if (!L.length) return;
   const rows = [
-    ['Nom', 'Téléphone', 'Véhicule(s)'],
-    ...L.map(x => [x.n, x.p || '', S.v.filter(v => v.c === x.n).map(v => v.m).join(', ')])
+    ['Nom', 'Téléphone', 'E-mail', 'Véhicule(s)'],
+    ...L.map(x => [x.n, x.p || '', x.email || '', S.v.filter(v => v.c === x.n).map(v => v.m).join(', ')])
   ];
   downloadXlsx('chauffeurs-' + todayISO() + '.xlsx', 'Chauffeurs', rows);
 }
@@ -617,9 +772,9 @@ async function sd() {
   const g = i => $('#' + i).value.trim(); const n = g('dn');
   if (!n) { $('#e').textContent = 'Le nom est obligatoire.'; return }
   if (S.d.some(x => x.n.toLowerCase() === n.toLowerCase() && x.id !== edd)) { $('#e').textContent = 'Ce chauffeur existe déjà.'; return }
-  const id = edd, row = { nom: n, telephone: nullIfBlank(g('dp')) };
+  const id = edd, row = { nom: n, telephone: nullIfBlank(g('dp')), email: nullIfBlank(g('de')) };
   const result = await save(() => id ? updateOne('chauffeurs', id, row) : insertOne('chauffeurs', row), id ? 'Modification du chauffeur' : 'Ajout du chauffeur', '#e'); if (!result.ok) return;
-  if (id) { const o = S.d.find(x => x.id === id), old = o.n; S.v.forEach(v => { if (v.c === old) v.c = n }); o.n = blank(result.data.nom); o.p = blank(result.data.telephone) } else S.d.push({ id: String(result.data.id), n: blank(result.data.nom), p: blank(result.data.telephone) });
+  if (id) { const o = S.d.find(x => x.id === id), old = o.n; S.v.forEach(v => { if (v.c === old) v.c = n }); o.n = blank(result.data.nom); o.p = blank(result.data.telephone); o.email = blank(result.data.email) } else S.d.push({ id: String(result.data.id), n: blank(result.data.nom), p: blank(result.data.telephone), email: blank(result.data.email) });
   edd = null; driverFormOpen = false; R()
 }
 function pick(e) { const i = fid(e.value); if (i) { cur = i; edr = null; dl = null; repairFormOpen = false; fuelFormOpen = false; R() } }

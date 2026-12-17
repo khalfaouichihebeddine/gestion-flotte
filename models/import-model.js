@@ -77,7 +77,8 @@ function vehicleRow(source, chauffeurId) {
     taxe_fin: nullableText(source.tx),
     taxe_debut: nullableText(source.tx0),
     carte_fin: nullableText(source.ci),
-    carte_debut: nullableText(source.ci0)
+    carte_debut: nullableText(source.ci0),
+    prix_litre: nullableNumber(source.pl, 'prix par litre')
   };
   validateRow('vehicules', row);
   return row;
@@ -146,11 +147,15 @@ async function importBackup(payload) {
       const key = name.toLowerCase();
       let id = driverByName.get(key);
       if (!id) {
-        const row = { nom: name, telephone: nullableText(source.p) };
+        const row = {
+          nom: name,
+          telephone: nullableText(source.p),
+          email: nullableText(source.email)
+        };
         validateRow('chauffeurs', row);
         const result = await client.query(
-          'INSERT INTO chauffeurs (nom, telephone) VALUES ($1, $2) RETURNING id, nom',
-          [row.nom, row.telephone]
+          'INSERT INTO chauffeurs (nom, telephone, email) VALUES ($1, $2, $3) RETURNING id, nom',
+          [row.nom, row.telephone, row.email]
         );
         id = String(result.rows[0].id);
         driverByName.set(key, id);
@@ -173,6 +178,10 @@ async function importBackup(payload) {
         );
         id = String(result.rows[0].id);
         vehicleByMatricule.set(key, id);
+      } else if (Object.prototype.hasOwnProperty.call(source, 'pl')) {
+        const price = nullableNumber(source.pl, 'prix par litre');
+        validateRow('vehicules', { prix_litre: price });
+        await client.query('UPDATE vehicules SET prix_litre = $1 WHERE id = $2', [price, id]);
       }
       if (source.id != null) vehicleIds.set(String(source.id), id);
     }

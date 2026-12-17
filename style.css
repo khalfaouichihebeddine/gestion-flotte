@@ -381,6 +381,10 @@ tr:not(:first-child):hover td{background:color-mix(in srgb,var(--ac) 3.5%,var(--
 .driver-dialog h2{margin:0 0 14px;font-size:16px}
 .driver-fields{grid-template-columns:minmax(0,1fr)}
 .driver-actions{display:flex;gap:8px;align-items:center;margin-top:16px}
+.driver-access-status{display:inline-block;margin:4px 0;color:var(--mu);font-size:12px}
+.credential-dialog{width:min(520px,calc(100vw - 32px))}
+.credential-dialog strong{overflow-wrap:anywhere}
+.credential-dialog .driver-actions{flex-wrap:wrap}
 
 /* Auth & Loading */
 .auth{max-width:400px;margin:56px auto;padding:24px}

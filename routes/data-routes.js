@@ -3,10 +3,12 @@ const dataController = require('../controllers/data-controller');
 const asyncRoute = require('../middleware/async-route');
 const requireAuthentication = require('../middleware/require-authentication');
 const requireAdmin = require('../middleware/require-admin');
+const rejectDriver = require('../middleware/reject-driver');
 
 const router = express.Router();
 
 router.use(asyncRoute(requireAuthentication));
+router.use(rejectDriver);
 
 router.get('/historique', asyncRoute(dataController.listHistory));
 router.get('/:table', asyncRoute(dataController.listTable));

@@ -7,5 +7,6 @@ module.exports = async function requireAuthentication(req, res, next) {
   const user = await userModel.findActiveById(req.session.userId);
   if (!user) return res.status(401).json({ error: 'Session expirée. Veuillez vous reconnecter.' });
   req.session.role = user.role;
+  req.authenticatedUser = user;
   next();
 };

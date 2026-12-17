@@ -1,8 +1,8 @@
 const { pool } = require('./database');
 
 const tables = {
-  chauffeurs: ['nom', 'telephone'],
-  vehicules: ['matricule', 'type', 'filiale', 'chauffeur_id', 'statut', 'visite_fin', 'visite_debut', 'assurance_fin', 'assurance_debut', 'taxe_fin', 'taxe_debut', 'carte_fin', 'carte_debut'],
+  chauffeurs: ['nom', 'telephone', 'email'],
+  vehicules: ['matricule', 'type', 'filiale', 'chauffeur_id', 'statut', 'visite_fin', 'visite_debut', 'assurance_fin', 'assurance_debut', 'taxe_fin', 'taxe_debut', 'carte_fin', 'carte_debut', 'prix_litre'],
   reparations: ['vehicule_id', 'date_reparation', 'pieces', 'num_piece', 'montant', 'observation'],
   carburant: ['vehicule_id', 'mois', 'litres', 'montant', 'index_debut', 'index_fin']
 };
