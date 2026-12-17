@@ -6,7 +6,33 @@ const vm = require('node:vm');
 
 const scriptSource = fs.readFileSync(path.join(__dirname, '..', 'script.js'), 'utf8');
 const serverSource = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-const schemaSource = fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8');
+const databaseModelSource = fs.readFileSync(path.join(__dirname, '..', 'models', 'database.js'), 'utf8');
+const historyModelSource = fs.readFileSync(path.join(__dirname, '..', 'models', 'history-model.js'), 'utf8');
+const userModelSource = fs.readFileSync(path.join(__dirname, '..', 'models', 'user-model.js'), 'utf8');
+const authModelSource = fs.readFileSync(path.join(__dirname, '..', 'models', 'auth-model.js'), 'utf8');
+const importModelSource = fs.readFileSync(path.join(__dirname, '..', 'models', 'import-model.js'), 'utf8');
+const dataValidationSource = fs.readFileSync(path.join(__dirname, '..', 'validation', 'data-validation.js'), 'utf8');
+const dataRoutesSource = fs.readFileSync(path.join(__dirname, '..', 'routes', 'data-routes.js'), 'utf8');
+const healthRoutesSource = fs.readFileSync(path.join(__dirname, '..', 'routes', 'health-routes.js'), 'utf8');
+const migrationsDir = path.join(__dirname, '..', 'migrations');
+const userMigrationSource = fs.readFileSync(path.join(migrationsDir, '004_users.sql'), 'utf8');
+const userManagementScriptSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'manage-user.js'), 'utf8');
+const systemdServiceSource = fs.readFileSync(path.join(__dirname, '..', 'deploy', 'systemd', 'gestion-flotte.service'), 'utf8');
+const nginxConfigSource = fs.readFileSync(path.join(__dirname, '..', 'deploy', 'nginx', 'gestion-flotte.conf'), 'utf8');
+const envExampleSource = fs.readFileSync(path.join(__dirname, '..', '.env.example'), 'utf8');
+const dbInitSource = fs.readFileSync(path.join(__dirname, '..', 'db-init.js'), 'utf8');
+const { pool } = require('../models/database');
+const importModel = require('../models/import-model');
+const bcrypt = require('bcryptjs');
+const authModel = require('../models/auth-model');
+const userModel = require('../models/user-model');
+const healthController = require('../controllers/health-controller');
+const requireAuthentication = require('../middleware/require-authentication');
+const requireAdmin = require('../middleware/require-admin');
+const { isValidDate, validateRow } = require('../validation/data-validation');
+const initialMigrationSource = fs.readFileSync(path.join(migrationsDir, '001_initial.sql'), 'utf8');
+const compatibilityMigrationSource = fs.readFileSync(path.join(migrationsDir, '002_server_start_adjustments.sql'), 'utf8');
+const sessionMigrationSource = fs.readFileSync(path.join(migrationsDir, '003_app_sessions.sql'), 'utf8');
 
 function createHarness() {
   const elements = new Map();
@@ -329,13 +355,287 @@ test('historique page renders, filters, searches, and exports last modified item
   await sandbox.refreshHistory();
 });
 
-test('schema.sql and server.js include indexes, DATE parser, row validation, and historique logging', () => {
-  assert.match(schemaSource, /vehicules_chauffeur_id_idx/);
-  assert.match(schemaSource, /reparations_vehicule_id_idx/);
-  assert.match(schemaSource, /carburant_vehicule_id_idx/);
-  assert.match(schemaSource, /CREATE TABLE IF NOT EXISTS historique/);
-  assert.match(serverSource, /types\.setTypeParser\(1082/);
-  assert.match(serverSource, /function validateRow/);
-  assert.match(serverSource, /\/api\/data\/historique/);
-  assert.match(serverSource, /async function logHistory/);
+test('numbered migrations, MVC layers, and user/session schema are configured', () => {
+  const migrationFiles = fs.readdirSync(migrationsDir).filter(name => name.endsWith('.sql')).sort();
+  assert.deepEqual(migrationFiles, ['001_initial.sql', '002_server_start_adjustments.sql', '003_app_sessions.sql', '004_users.sql']);
+  assert.match(initialMigrationSource, /vehicules_chauffeur_id_idx/);
+  assert.match(initialMigrationSource, /reparations_vehicule_id_idx/);
+  assert.match(initialMigrationSource, /carburant_vehicule_id_idx/);
+  assert.match(initialMigrationSource, /CREATE TABLE IF NOT EXISTS historique/);
+  assert.match(compatibilityMigrationSource, /ADD COLUMN IF NOT EXISTS statut/);
+  assert.match(compatibilityMigrationSource, /CREATE INDEX IF NOT EXISTS historique_created_at_idx/);
+  assert.match(sessionMigrationSource, /CREATE TABLE IF NOT EXISTS "app_sessions"/);
+  assert.match(sessionMigrationSource, /"sess" json NOT NULL/);
+  assert.match(sessionMigrationSource, /"expire" timestamp\(6\) NOT NULL/);
+  assert.match(userMigrationSource, /role TEXT NOT NULL CHECK \(role IN \('admin', 'viewer'\)\)/);
+  assert.match(userMigrationSource, /active BOOLEAN NOT NULL DEFAULT TRUE/);
+  assert.match(userMigrationSource, /users_email_lower_unique/);
+  assert.match(dbInitSource, /schema_migrations/);
+  assert.match(dbInitSource, /pg_advisory_xact_lock/);
+  assert.match(dbInitSource, /BEGIN/);
+  assert.match(dbInitSource, /COMMIT/);
+  assert.doesNotMatch(serverSource, /ALTER TABLE|CREATE TABLE IF NOT EXISTS historique/);
+  assert.match(databaseModelSource, /types\.setTypeParser\(1082/);
+  assert.match(dataValidationSource, /function validateRow/);
+  assert.match(dataRoutesSource, /router\.get\('\/historique'/);
+  assert.match(dataRoutesSource, /router\.post\('\/:table'/);
+  assert.match(historyModelSource, /async function log/);
+  assert.match(serverSource, /app\.use\('\/api\/data', dataRoutes\)/);
+  assert.match(serverSource, /app\.listen\(port, '127\.0\.0\.1'/);
+  assert.match(serverSource, /new PgSessionStore\(\{ pool, tableName: 'app_sessions' \}\)/);
+  assert.match(serverSource, /app\.set\('trust proxy', 1\)/);
+  assert.match(serverSource, /scriptSrcAttr: \["'unsafe-inline'"\]/);
+  assert.match(serverSource, /app\.use\('\/api', apiRateLimit\)/);
+  assert.match(serverSource, /app\.use\('\/api\/auth\/login', loginRateLimit\)/);
+  assert.match(serverSource, /limit: 600/);
+  assert.match(serverSource, /limit: 10/);
+  assert.match(serverSource, /express\.json\(\{ limit: '10mb' \}\)/);
+  assert.match(serverSource, /ensureBootstrapAdmin/);
+  assert.match(dataRoutesSource, /requireAdmin, asyncRoute\(dataController\.createRow\)/);
+  assert.match(dataRoutesSource, /requireAdmin, asyncRoute\(dataController\.updateRow\)/);
+  assert.match(dataRoutesSource, /requireAdmin, asyncRoute\(dataController\.deleteRow\)/);
+  assert.match(authModelSource, /bcrypt\.hash/);
+  assert.match(authModelSource, /FROM users/);
+  assert.match(userModelSource, /active = TRUE/);
+  assert.match(userManagementScriptSource, /create <email> <admin\|viewer>/);
+  assert.match(dataRoutesSource, /router\.post\('\/import', requireAdmin, asyncRoute\(dataController\.importData\)\)/);
+  assert.match(importModelSource, /await client\.query\('BEGIN'\)/);
+  assert.match(importModelSource, /await client\.query\('COMMIT'\)/);
+  assert.match(importModelSource, /await client\.query\('ROLLBACK'\)/);
+  assert.match(importModelSource, /INSERT INTO historique/);
+  assert.match(importModelSource, /validateRow\('vehicules'/);
+  assert.match(importModelSource, /validateRow\('reparations'/);
+  assert.match(importModelSource, /validateRow\('carburant'/);
+});
+
+test('health endpoint checks PostgreSQL and reports unavailable without leaking errors', async () => {
+  const originalQuery = pool.query;
+  const originalConsoleError = console.error;
+  const loggedErrors = [];
+  const response = {
+    statusCode: 200,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; }
+  };
+
+  try {
+    let queryText;
+    pool.query = async query => {
+      queryText = query;
+      return { rows: [{ '?column?': 1 }] };
+    };
+    await healthController.check({}, response);
+    assert.equal(queryText, 'SELECT 1');
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.body, { status: 'ok', database: 'ok' });
+
+    pool.query = async () => { throw new Error('database connection detail'); };
+    console.error = (...args) => loggedErrors.push(args);
+    response.statusCode = 200;
+    response.body = null;
+    await healthController.check({}, response);
+    assert.equal(response.statusCode, 503);
+    assert.deepEqual(response.body, { status: 'error', database: 'unavailable' });
+    assert.equal(loggedErrors.length, 1);
+  } finally {
+    pool.query = originalQuery;
+    console.error = originalConsoleError;
+  }
+
+  assert.match(healthRoutesSource, /router\.get\('\/'/);
+  assert.match(serverSource, /app\.use\('\/api\/health', healthRoutes\)/);
+});
+
+test('user login verifies bcrypt hashes and viewers cannot perform writes', async () => {
+  const originalFindByEmail = userModel.findActiveByEmail;
+  const passwordHash = await bcrypt.hash('test-password', 4);
+  userModel.findActiveByEmail = async () => ({
+    id: '42',
+    password_hash: passwordHash,
+    role: 'viewer'
+  });
+
+  try {
+    assert.deepEqual(await authModel.authenticate('viewer@example.com', 'test-password'), { id: '42', role: 'viewer' });
+    assert.equal(await authModel.authenticate('viewer@example.com', 'wrong-password'), null);
+  } finally {
+    userModel.findActiveByEmail = originalFindByEmail;
+  }
+
+  const viewerResponse = {
+    statusCode: 200,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; }
+  };
+  let viewerNextCalled = false;
+  requireAdmin({ session: { role: 'viewer' } }, viewerResponse, () => { viewerNextCalled = true; });
+  assert.equal(viewerResponse.statusCode, 403);
+  assert.equal(viewerNextCalled, false);
+
+  let adminNextCalled = false;
+  requireAdmin({ session: { role: 'admin' } }, viewerResponse, () => { adminNextCalled = true; });
+  assert.equal(adminNextCalled, true);
+});
+
+test('disabled users cannot continue using existing authenticated sessions', async () => {
+  const originalQuery = pool.query;
+  const request = { session: { authenticated: true, userId: '42', role: 'admin' } };
+  const response = {
+    statusCode: 200,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; }
+  };
+  let nextCalled = false;
+
+  try {
+    pool.query = async () => ({ rows: [] });
+    await requireAuthentication(request, response, () => { nextCalled = true; });
+    assert.equal(response.statusCode, 401);
+    assert.equal(nextCalled, false);
+  } finally {
+    pool.query = originalQuery;
+  }
+});
+
+test('JSON backups include history and legacy backups use a single import request', async () => {
+  const { sandbox, calls, setState } = createHarness();
+  setState(`H = [{ id: '7', at: '2026-12-15T08:30:00.000Z', ac: 'Ajout', en: 'Véhicule', rid: '1', lb: '111-TUN-111', dt: '' }];`);
+
+  const backup = JSON.parse(JSON.stringify(sandbox.backupData()));
+  assert.equal(backup.historique.length, 1);
+  assert.equal(backup.historique[0].action, 'Ajout');
+  assert.equal(backup.historique[0].enregistrement_id, '1');
+
+  const imported = await sandbox.importLegacyData({ v: [], r: [], f: [] });
+  assert.equal(imported, true);
+  const importRequests = calls.filter(call => call.method === 'POST');
+  assert.equal(importRequests.length, 1);
+  assert.equal(importRequests[0].url, '/api/data/import');
+  assert.deepEqual(importRequests[0].body, { v: [], r: [], f: [], d: [], historique: [] });
+});
+
+test('failed import rolls back the transaction and releases its database client', async () => {
+  const originalConnect = pool.connect;
+  const queries = [];
+  let released = false;
+  pool.connect = async () => ({
+    async query(query) {
+      queries.push(query.trim());
+      if (query === 'BEGIN' || query === 'ROLLBACK') return { rows: [] };
+      if (query.startsWith('SELECT id, nom FROM chauffeurs') ||
+          query.startsWith('SELECT id, matricule FROM vehicules') ||
+          query.startsWith('SELECT id, vehicule_id, date_reparation')) return { rows: [] };
+      if (query.startsWith('INSERT INTO chauffeurs')) return { rows: [{ id: '10' }] };
+      if (query.startsWith('INSERT INTO vehicules')) throw new Error('simulated database failure');
+      throw new Error('Unexpected query in import test');
+    },
+    release() { released = true; }
+  });
+
+  try {
+    await assert.rejects(
+      importModel.importBackup({
+        d: [{ id: '1', n: 'Driver', p: '' }],
+        v: [{ id: '1', m: 'ABC-123', c: 'Driver' }],
+        r: [],
+        f: []
+      }),
+      /simulated database failure/
+    );
+    assert.ok(queries.includes('BEGIN'));
+    assert.ok(queries.includes('ROLLBACK'));
+    assert.ok(!queries.includes('COMMIT'));
+    assert.equal(released, true);
+  } finally {
+    pool.connect = originalConnect;
+  }
+});
+
+test('import accepts old backups and restores provided history in a transaction', async () => {
+  const originalConnect = pool.connect;
+  const queries = [];
+  const historyValues = [];
+  let releases = 0;
+  pool.connect = async () => ({
+    async query(query, values) {
+      queries.push(query.trim());
+      if (query === 'BEGIN' || query === 'COMMIT') return { rows: [] };
+      if (query.startsWith('SELECT id, nom FROM chauffeurs') ||
+          query.startsWith('SELECT id, matricule FROM vehicules') ||
+          query.startsWith('SELECT id, vehicule_id, date_reparation')) return { rows: [] };
+      if (query.includes('INSERT INTO historique')) {
+        historyValues.push(values);
+        return { rows: [] };
+      }
+      throw new Error('Unexpected query in successful import test');
+    },
+    release() { releases += 1; }
+  });
+
+  try {
+    await importModel.importBackup({
+      v: [],
+      r: [],
+      f: [],
+      historique: [{
+        created_at: '2026-12-15T08:30:00.000Z',
+        action: 'Ajout',
+        entite: 'Véhicule',
+        enregistrement_id: '42',
+        libelle: '111-TUN-111',
+        details: 'Voiture'
+      }]
+    });
+    await importModel.importBackup({ v: [], r: [], f: [] });
+    assert.equal(queries.filter(query => query === 'BEGIN').length, 2);
+    assert.equal(queries.filter(query => query === 'COMMIT').length, 2);
+    assert.equal(historyValues.length, 1);
+    assert.deepEqual(historyValues[0], [
+      '2026-12-15T08:30:00.000Z',
+      'Ajout',
+      'Véhicule',
+      '42',
+      '111-TUN-111',
+      'Voiture'
+    ]);
+    assert.equal(releases, 2);
+  } finally {
+    pool.connect = originalConnect;
+  }
+});
+
+test('server validation accepts only real ISO dates and configured vehicle options', () => {
+  assert.equal(isValidDate('2024-02-29'), true);
+  assert.equal(isValidDate('2000-02-29'), true);
+  assert.equal(isValidDate('1900-02-29'), false);
+  assert.equal(isValidDate('2025-02-29'), false);
+  assert.equal(isValidDate('2025-04-31'), false);
+  assert.equal(isValidDate('2025-4-01'), false);
+  assert.equal(isValidDate('2025-04-01T00:00:00Z'), false);
+
+  validateRow('vehicules', { type: 'Camion', filiale: 'CBK', visite_fin: '2024-02-29' });
+  validateRow('vehicules', { type: null, filiale: null, visite_fin: null });
+  assert.throws(() => validateRow('vehicules', { type: 'Autobus' }), /Type de véhicule invalide/);
+  assert.throws(() => validateRow('vehicules', { filiale: 'Unknown' }), /Filiale invalide/);
+  assert.throws(() => validateRow('vehicules', { assurance_fin: '2025-02-29' }), /YYYY-MM-DD/);
+  assert.throws(() => validateRow('reparations', { date_reparation: '2025-05-01T12:00:00Z' }), /YYYY-MM-DD/);
+});
+
+test('LAN deployment templates preserve loopback binding and proxy secure cookies', () => {
+  assert.match(systemdServiceSource, /WorkingDirectory=\/opt\/gestion-flotte/);
+  assert.doesNotMatch(systemdServiceSource, /EnvironmentFile=/);
+  assert.match(systemdServiceSource, /ExecStart=\/usr\/bin\/node \/opt\/gestion-flotte\/server\.js/);
+  assert.match(nginxConfigSource, /listen 80;/);
+  assert.match(nginxConfigSource, /return 301 https:\/\/\$host\$request_uri;/);
+  assert.match(nginxConfigSource, /listen 443 ssl;/);
+  assert.match(nginxConfigSource, /return 444;/);
+  assert.match(nginxConfigSource, /proxy_pass http:\/\/127\.0\.0\.1:3000;/);
+  assert.match(nginxConfigSource, /proxy_set_header X-Forwarded-Proto \$scheme;/);
+  assert.match(nginxConfigSource, /client_max_body_size 10m;/);
+  assert.match(serverSource, /app\.set\('trust proxy', 1\)/);
+  assert.match(serverSource, /secure: cookieSecure/);
+  assert.match(envExampleSource, /COOKIE_SECURE=false/);
 });

@@ -680,51 +680,50 @@ function Hist() {
       }).join('') + '</table></div>' : '<div class="m">Aucune modification enregistrée.</div>') + '</div>';
 }
 function localBackupAvailable() { if (S.v.length || S.r.length || S.f.length || S.d.length) return false; try { const p = JSON.parse(localStorage.getItem('flotte')); return p && Array.isArray(p.v) && Array.isArray(p.r) && Array.isArray(p.f) } catch (e) { return false } }
+function backupData() {
+  return {
+    ...S,
+    historique: H.map(x => ({
+      id: x.id,
+      created_at: x.at,
+      action: x.ac,
+      entite: x.en,
+      enregistrement_id: x.rid || null,
+      libelle: x.lb || null,
+      details: x.dt || null
+    }))
+  }
+}
 function downloadBackupJson() {
-  downloadBlob('flotte-sauvegarde-' + todayISO() + '.json', new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' }));
+  downloadBlob('flotte-sauvegarde-' + todayISO() + '.json', new Blob([JSON.stringify(backupData(), null, 2)], { type: 'application/json' }));
 }
 function Bk() {
   return '<div class="c"><h2>Sauvegarde</h2><p class="m">Les données sont enregistrées dans PostgreSQL. Vous pouvez exporter un fichier JSON ou importer une ancienne sauvegarde.</p>' +
-    '<textarea id="bt" placeholder="Collez ici une sauvegarde à restaurer"></textarea><div style="margin-top:10px"><button onclick="$(\'#bt\').value=JSON.stringify(S)">Afficher la sauvegarde</button> <button onclick="downloadBackupJson()">Télécharger JSON</button> <button class="p" onclick="ld()">Restaurer depuis le texte</button> ' + (localBackupAvailable() ? '<button onclick="importBrowserData()">Importer les données de ce navigateur</button>' : '') + '</div><div class="err" id="e"></div></div>'
+    '<textarea id="bt" placeholder="Collez ici une sauvegarde à restaurer"></textarea><div style="margin-top:10px"><button onclick="$(\'#bt\').value=JSON.stringify(backupData())">Afficher la sauvegarde</button> <button onclick="downloadBackupJson()">Télécharger JSON</button> <button class="p" onclick="ld()">Restaurer depuis le texte</button> ' + (localBackupAvailable() ? '<button onclick="importBrowserData()">Importer les données de ce navigateur</button>' : '') + '</div><div class="err" id="e"></div></div>'
 }
-const importName = name => String(name || '').trim().toLowerCase();
-const repairKey = x => JSON.stringify([String(x.v || ''), x.d || '', x.p || '', x.n || '', x.m === '' || x.m == null ? '' : Number(x.m), x.o || '']);
 async function importLegacyData(p) {
-  if (!p || !Array.isArray(p.v) || !Array.isArray(p.r) || !Array.isArray(p.f) || !Array.isArray(p.d || [])) { setStatus('Sauvegarde invalide : les listes v, r, f et d sont requises.'); return false }
-  const sourceVehicleIds = new Set(p.v.filter(x => x && x.id != null).map(x => String(x.id)));
-  for (const item of [...p.r, ...p.f]) if (item && item.v != null && !sourceVehicleIds.has(String(item.v)) && !S.v.some(v => v.id === String(item.v))) { setStatus('Import impossible : une réparation ou consommation référence un véhicule absent de la sauvegarde.'); return false }
-  const vehicleIds = new Map(), driverByName = new Map(S.d.map(d => [importName(d.n), d.id]));
-  const sourceDrivers = [...p.d, ...p.v.map(v => v && v.c ? { n: v.c, p: '' } : null)].filter(Boolean);
-  for (const source of sourceDrivers) {
-    const name = String(source.n || '').trim(); if (!name) continue; const key = importName(name); let id = driverByName.get(key);
-    if (!id) {
-      const saved = await save(() => insertOne('chauffeurs', { nom: name, telephone: nullIfBlank(source.p) }), 'Import du chauffeur'); if (!saved.ok) return false;
-      id = String(saved.data.id); const driver = { id, n: blank(saved.data.nom), p: blank(saved.data.telephone) }; S.d.push(driver); driverByName.set(key, id)
-    }
+  if (!p || !Array.isArray(p.v) || !Array.isArray(p.r) || !Array.isArray(p.f) || !Array.isArray(p.d || [])) {
+    setStatus('Sauvegarde invalide : les listes v, r, f et d sont requises.');
+    return false;
   }
-  const vehicleByMatricule = new Map(S.v.map(v => [String(v.m).trim().toLowerCase(), v.id]));
-  for (const source of p.v) {
-    if (!source || !String(source.m || '').trim()) { setStatus('Import interrompu : un véhicule ne possède pas de matricule.'); return false }
-    const key = String(source.m).trim().toLowerCase(); let id = vehicleByMatricule.get(key);
-    if (!id) {
-      const chauffeur_id = driverByName.get(importName(source.c)) || null, row = vehicleRow(source, chauffeur_id), saved = await save(() => insertOne('vehicules', row), 'Import du véhicule'); if (!saved.ok) return false;
-      id = String(saved.data.id); S.v.push(appVehicle(saved.data)); vehicleByMatricule.set(key, id)
-    }
-    if (source.id != null) vehicleIds.set(String(source.id), id)
+  const payload = { ...p, d: p.d || [], historique: p.historique || [] };
+  try {
+    await request('/api/data/import', { method: 'POST', body: payload });
+  } catch (error) {
+    setStatus('Import impossible : ' + (error.message || 'erreur inconnue'));
+    R();
+    return false;
   }
-  const knownRepairs = new Set(S.r.map(repairKey));
-  for (const source of p.r) {
-    const vehicule_id = vehicleIds.get(String(source.v)) || String(source.v || ''); if (!S.v.some(v => v.id === vehicule_id)) { setStatus('Import interrompu : véhicule introuvable pour une réparation.'); return false }
-    const key = repairKey({ v: vehicule_id, d: source.d, p: source.p, n: source.n, m: source.m, o: source.o }); if (knownRepairs.has(key)) continue;
-    const row = { vehicule_id, date_reparation: nullIfBlank(source.d), pieces: nullIfBlank(source.p), num_piece: nullIfBlank(source.n), montant: nullNumber(source.m), observation: nullIfBlank(source.o) }, saved = await save(() => insertOne('reparations', row), 'Import de la réparation'); if (!saved.ok) return false;
-    const x = saved.data, mapped = { id: String(x.id), v: String(x.vehicule_id), d: isoDate(x.date_reparation), p: blank(x.pieces), n: blank(x.num_piece), m: blank(x.montant), o: blank(x.observation) }; S.r.push(mapped); knownRepairs.add(repairKey(mapped))
+  tab = 'dash';
+  try {
+    await loadData();
+    dataReady = true;
+    setStatus('Import terminé. Les données sont enregistrées dans PostgreSQL.');
+  } catch (error) {
+    setStatus('Import terminé, mais rechargement impossible : ' + (error.message || 'erreur inconnue'));
   }
-  for (const source of p.f) {
-    const vehicule_id = vehicleIds.get(String(source.v)) || String(source.v || ''); if (!S.v.some(v => v.id === vehicule_id)) { setStatus('Import interrompu : véhicule introuvable pour une consommation.'); return false }
-    const row = { vehicule_id, mois: nullIfBlank(source.mo), litres: nullNumber(source.l), montant: nullNumber(source.a), index_debut: nullNumber(source.i0), index_fin: nullNumber(source.i1) }, saved = await save(() => insertOne('carburant', row, true), 'Import du carburant'); if (!saved.ok) return false;
-    const x = saved.data, mapped = { id: String(x.id), v: String(x.vehicule_id), mo: blank(x.mois), l: blank(x.litres), a: blank(x.montant), i0: blank(x.index_debut), i1: blank(x.index_fin) }, existing = S.f.find(item => item.v === mapped.v && item.mo === mapped.mo); if (existing) Object.assign(existing, mapped); else S.f.push(mapped)
-  }
-  tab = 'dash'; setStatus('Import terminé. Les données sont enregistrées dans PostgreSQL.'); R(); return true
+  R();
+  return true;
 }
 async function ld() { try { const p = JSON.parse($('#bt').value); if (!Array.isArray(p.v) || !Array.isArray(p.r) || !Array.isArray(p.f)) throw new Error('format invalide'); if (!Array.isArray(p.d)) p.d = []; await importLegacyData(p) } catch (e) { const error = $('#e'); if (error) error.textContent = 'Sauvegarde invalide : ' + (e.message || 'format incorrect') + '.' } }
 async function importBrowserData() { try { const value = localStorage.getItem('flotte'); if (!value) throw new Error('aucune sauvegarde locale'); await importLegacyData(JSON.parse(value)) } catch (e) { setStatus('Import navigateur impossible : ' + (e.message || 'sauvegarde invalide')); R() } }

@@ -1,0 +1,25 @@
+[Unit]
+Description=Gestion de flotte Node.js application
+After=network.target
+
+[Service]
+Type=simple
+User=gestion-flotte
+Group=gestion-flotte
+WorkingDirectory=/opt/gestion-flotte
+ExecStart=/usr/bin/node /opt/gestion-flotte/server.js
+StateDirectory=gestion-flotte
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
