@@ -44,8 +44,8 @@ app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(helmet({
   contentSecurityPolicy: {
+    useDefaults: true,
     directives: {
-      ...helmet.contentSecurityPolicy.getDefaultDirectives(),
       scriptSrc: ["'self'", "'unsafe-inline'"],
       scriptSrcAttr: ["'unsafe-inline'"],
       styleSrc: ["'self'", "'unsafe-inline'"],

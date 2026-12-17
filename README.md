@@ -60,6 +60,8 @@ Les dates de visite, d’assurance, de taxe, de carte d’exploitation et de ré
 
 ## Déploiement Ubuntu sur le réseau local
 
+Pour un guide de déploiement autonome, voir [DEPLOYMENT.md](DEPLOYMENT.md).
+
 Cette configuration garde Node.js et PostgreSQL accessibles uniquement sur la boucle locale : l’application écoute sur `127.0.0.1:3000` et PostgreSQL doit être publié par Docker sur `127.0.0.1:5432`. N’ouvrez aucun nouveau port et ne modifiez pas les règles UFW existantes (22, 80 et 443). Seul nginx reçoit les connexions HTTP/HTTPS du LAN.
 
 Les exemples ci-dessous utilisent `fleet.home.arpa` comme nom DNS local. Remplacez-le par le nom que vous choisissez dans les commandes de certificat, la configuration nginx et le DNS du routeur. Configurez ce nom dans le DNS local du routeur pour qu’il pointe sur `192.168.50.150`. Si votre routeur ne permet pas de définir de DNS local, vous pouvez accéder à l’application par son adresse IP, qui est également dans le certificat.
