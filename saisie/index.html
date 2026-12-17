@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#146c5a">
+  <meta name="description" content="Saisie carburant chauffeur">
+  <title>Saisie carburant · Gestion de flotte</title>
+  <link rel="manifest" href="/saisie/manifest.webmanifest">
+  <link rel="stylesheet" href="/saisie/app.css">
+  <script src="/saisie/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">Gestion de flotte</p>
+      <h1>Saisie carburant</h1>
+    </div>
+    <button id="logoutButton" class="button button-quiet" type="button" hidden>Déconnexion</button>
+  </header>
+  <main class="page">
+    <section id="loginPanel" class="panel auth-panel" aria-labelledby="loginTitle">
+      <h2 id="loginTitle">Connexion chauffeur</h2>
+      <p class="intro">Connectez-vous pour enregistrer un plein.</p>
+      <form id="loginForm" class="form-stack">
+        <label for="emailInput">E-mail</label>
+        <input id="emailInput" name="email" type="email" autocomplete="username" autocapitalize="none" inputmode="email" required>
+        <label for="passwordInput">Mot de passe</label>
+        <input id="passwordInput" name="password" type="password" autocomplete="current-password" required>
+        <button class="button button-primary" type="submit">Se connecter</button>
+      </form>
+      <p id="loginMessage" class="message" role="status" aria-live="polite"></p>
+      <p id="loginQueueMessage" class="message queue-message" role="status" aria-live="polite"></p>
+      <p id="installNote" class="hint" hidden></p>
+    </section>
+
+    <section id="restrictedPanel" class="panel" aria-labelledby="restrictedTitle" hidden>
+      <h2 id="restrictedTitle">Accès réservé</h2>
+      <p>Cette interface est réservée aux conducteurs. Déconnectez-vous pour utiliser un autre compte.</p>
+      <p id="restrictedQueueMessage" class="message queue-message" role="status" aria-live="polite"></p>
+      <button id="restrictedLogoutButton" class="button button-quiet" type="button">Se déconnecter</button>
+    </section>
+
+    <section id="driverPanel" hidden>
+      <p id="queueNotice" class="message queue-message" role="status" aria-live="polite"></p>
+      <div class="welcome">
+        <h2>Nouvelle saisie</h2>
+        <p>Choisissez le véhicule et indiquez les informations du plein.</p>
+      </div>
+      <section class="panel" aria-labelledby="entryTitle">
+        <h2 id="entryTitle">Détails du plein</h2>
+        <form id="fuelForm" class="form-stack">
+          <label for="vehicleSearch">Matricule du véhicule</label>
+          <input id="vehicleSearch" type="search" autocomplete="off" placeholder="Rechercher un matricule" aria-controls="vehicleResults" aria-expanded="false" required>
+          <div id="vehicleResults" class="vehicle-results" role="listbox" aria-label="Véhicules actifs"></div>
+          <p id="vehicleMessage" class="hint">Seuls les véhicules actifs sont proposés.</p>
+
+          <label for="amountInput">Montant payé (DT)</label>
+          <input id="amountInput" type="number" min="0.001" max="2000" step="0.001" inputmode="decimal" placeholder="Ex. 80" required>
+
+          <label for="odometerInput">Compteur (km)</label>
+          <input id="odometerInput" type="number" min="1" step="1" inputmode="numeric" placeholder="Kilométrage actuel" required>
+          <p id="odometerMessage" class="hint">Sélectionnez un véhicule pour afficher le dernier relevé connu.</p>
+
+          <label for="noteInput">Note (facultatif)</label>
+          <textarea id="noteInput" rows="3" maxlength="5000" placeholder="Ajouter une précision, si nécessaire"></textarea>
+
+          <button id="submitButton" class="button button-primary" type="submit">Enregistrer le plein</button>
+          <p id="formMessage" class="message" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+
+      <section class="panel history-panel" aria-labelledby="historyTitle">
+        <div class="section-heading">
+          <div>
+            <h2 id="historyTitle">Mes 10 dernières saisies</h2>
+            <p class="hint">Les saisies affichées sont enregistrées dans la base de données.</p>
+          </div>
+          <button id="refreshEntriesButton" class="button button-quiet" type="button">Actualiser</button>
+        </div>
+        <ul id="entryList" class="entry-list"></ul>
+        <p id="entriesMessage" class="message" role="status" aria-live="polite"></p>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

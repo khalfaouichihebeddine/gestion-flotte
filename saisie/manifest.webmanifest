@@ -1,0 +1,30 @@
+{
+  "name": "Gestion de flotte - Saisie carburant",
+  "short_name": "Saisie carburant",
+  "description": "Saisie des pleins de carburant pour les conducteurs.",
+  "start_url": "/saisie/",
+  "scope": "/saisie/",
+  "display": "standalone",
+  "background_color": "#f2f6f5",
+  "theme_color": "#146c5a",
+  "icons": [
+    {
+      "src": "/saisie/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/saisie/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/saisie/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
