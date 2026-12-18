@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'gestion-flotte-saisie-shell-v1';
+const CACHE_NAME = 'gestion-flotte-saisie-shell-v3';
 const SHELL_PATHS = [
   '/saisie/',
   '/saisie/app.css',

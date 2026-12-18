@@ -5,8 +5,8 @@
   "start_url": "/saisie/",
   "scope": "/saisie/",
   "display": "standalone",
-  "background_color": "#f2f6f5",
-  "theme_color": "#146c5a",
+  "background_color": "#e4e7ed",
+  "theme_color": "#124d82",
   "icons": [
     {
       "src": "/saisie/icons/icon-192.png",

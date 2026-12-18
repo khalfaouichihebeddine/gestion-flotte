@@ -6,6 +6,7 @@
   const restrictedPanel = $('#restrictedPanel');
   const driverPanel = $('#driverPanel');
   const logoutButton = $('#logoutButton');
+  const themeSelect = $('#themeSelect');
   const loginMessage = $('#loginMessage');
   const formMessage = $('#formMessage');
   const entriesMessage = $('#entriesMessage');
@@ -14,6 +15,7 @@
   const odometerInput = $('#odometerInput');
   const submitButton = $('#submitButton');
   const LOCAL_DB_NAME = 'gestion-flotte-saisie';
+  const THEME_STORAGE_KEY = 'flotte_theme';
   let localDbPromise = null;
   let storageReady = false;
   let currentDriverId = null;
@@ -24,6 +26,29 @@
   let lastOdometer = null;
   let searchTimer = null;
   let searchRequest = 0;
+
+  const isAdminPanelRole = role => role === 'admin' || role === 'viewer';
+  const isStandaloneMode = () => Boolean(
+    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+    window.navigator.standalone === true
+  );
+
+  function applyTheme(preference) {
+    const next = ['auto', 'light', 'dark'].includes(preference) ? preference : 'auto';
+    if (next === 'auto') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', next);
+    if (themeSelect) themeSelect.value = next;
+    try { localStorage.setItem(THEME_STORAGE_KEY, next); } catch (error) { }
+  }
+
+  function initTheme() {
+    let saved = 'auto';
+    try {
+      const stored = localStorage.getItem(THEME_STORAGE_KEY);
+      if (['auto', 'light', 'dark'].includes(stored)) saved = stored;
+    } catch (error) { }
+    applyTheme(saved);
+  }
 
   function openLocalDatabase() {
     if (localDbPromise) return localDbPromise;
@@ -143,15 +168,22 @@
   async function markSessionUnavailable() {
     currentDriverId = null;
     offlineAllowed = false;
-    showLogin('Veuillez vous reconnecter.');
     if (storageReady) {
       try {
         await saveMetadata('offlineAllowed', false);
       } catch (error) {
         storageReady = false;
-        message(loginMessage, 'Veuillez vous reconnecter. Le stockage local est indisponible : ' + (error.message || 'erreur de stockage.'), false);
+        if (!navigator.onLine || isStandaloneMode()) {
+          showLogin('Veuillez vous reconnecter. Le stockage local est indisponible : ' + (error.message || 'erreur de stockage.'));
+          return;
+        }
       }
     }
+    if (navigator.onLine && !isStandaloneMode()) {
+      window.location.assign('/');
+      return;
+    }
+    showLogin('Veuillez vous reconnecter.');
   }
 
   async function request(url, options) {
@@ -438,7 +470,7 @@
       const pending = (await getPendingFor(ownerId)).sort((left, right) =>
         new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime());
       for (const entry of pending) {
-        if (entry.lastError && entry.clientUuid !== forceUuid) break;
+        if (entry.lastError && entry.clientUuid !== forceUuid && forceUuid !== true) continue;
         try {
           await request('/api/driver/fuel', {
             method: 'POST',
@@ -452,6 +484,7 @@
           if (error.status && error.status < 500 && error.status !== 429) {
             entry.lastError = error.message || 'Le serveur a refusé cette saisie.';
             await savePending(entry);
+            continue;
           }
           break;
         }
@@ -489,7 +522,7 @@
 
   async function refreshDriverView() {
     await Promise.all([loadEntries(), searchVehicles('')]);
-    const sent = await syncPending();
+    const sent = await syncPending(true);
     if (sent.length) {
       message(formMessage, sent.length === 1
         ? 'Saisie en attente envoyée avec succès.'
@@ -508,7 +541,7 @@
         method: 'POST',
         body: JSON.stringify({ email: form.get('email').trim(), password: form.get('password') })
       });
-      if (session.role === 'admin') {
+      if (isAdminPanelRole(session.role)) {
         window.location.assign('/');
         return;
       }
@@ -601,9 +634,14 @@
       odometerInput.value = '';
       message(formMessage, 'Saisie enregistrée sur cet appareil. Envoi en cours…', true);
       const sent = await syncPending(clientUuid);
-      message(formMessage, sent.includes(clientUuid)
-        ? 'Plein enregistré avec succès.'
-        : 'Saisie conservée en attente. Elle sera envoyée dès que la connexion sera rétablie.', sent.includes(clientUuid));
+      if (sent.includes(clientUuid)) {
+        message(formMessage, 'Plein enregistré avec succès.', true);
+      } else {
+        const failed = storageReady ? (await getPendingFor(currentDriverId)).find(entry => entry.clientUuid === clientUuid) : null;
+        message(formMessage, failed && failed.lastError
+          ? failed.lastError
+          : 'Saisie conservée en attente. Elle sera envoyée dès que la connexion sera rétablie.', false);
+      }
       await loadEntries();
       if (currentDriverId && navigator.onLine && selectedVehicle) await selectVehicle(selectedVehicle);
     } catch (error) {
@@ -623,14 +661,21 @@
       selectedVehicle = null;
       currentDriverId = null;
       offlineAllowed = false;
-      showLogin('Vous êtes déconnecté.');
       if (storageReady) {
         try {
           await saveMetadata('offlineAllowed', false);
         } catch (error) {
-          message(loginMessage, 'Déconnexion effectuée, mais le statut local n’a pas pu être actualisé.', false);
+          if (!navigator.onLine || isStandaloneMode()) {
+            showLogin('Déconnexion effectuée, mais le statut local n’a pas pu être actualisé.');
+            return;
+          }
         }
       }
+      if (navigator.onLine && !isStandaloneMode()) {
+        window.location.assign('/');
+        return;
+      }
+      showLogin('Vous êtes déconnecté.');
     } catch (error) {
       if (error.status !== 401) message(driverPanel.hidden ? loginMessage : formMessage, error.message || 'Déconnexion impossible.', false);
     }
@@ -682,7 +727,7 @@
         await markSessionUnavailable();
         return;
       }
-      if (session.role === 'admin') {
+      if (isAdminPanelRole(session.role)) {
         window.location.assign('/');
         return;
       }
@@ -717,7 +762,7 @@
         await markSessionUnavailable();
         return;
       }
-      if (session.role === 'admin') {
+      if (isAdminPanelRole(session.role)) {
         window.location.assign('/');
         return;
       }
@@ -742,6 +787,8 @@
   $('#refreshEntriesButton').addEventListener('click', loadEntries);
   logoutButton.addEventListener('click', logout);
   $('#restrictedLogoutButton').addEventListener('click', logout);
+  if (themeSelect) themeSelect.addEventListener('change', event => applyTheme(event.target.value));
+  initTheme();
   vehicleSearch.addEventListener('input', () => {
     searchRequest++;
     selectedVehicle = null;

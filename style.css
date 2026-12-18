@@ -190,6 +190,8 @@ h2{font-size:15px;font-weight:600;letter-spacing:-.01em;margin:0 0 10px;display:
 .card-actions,.section-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .period-field{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12.5px}
 .period-field input[type="date"]{width:auto;margin-top:0;padding:4px 8px;font-size:12.5px;background:var(--surface-2)}
+.fuel-price-cell{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.fuel-price-input{width:84px;min-width:72px;padding:3px 7px;font-size:12.5px;background:var(--surface-2)}
 .search-input{min-width:220px;background:var(--surface-2);font-size:13px}
 .sort-select{background:var(--surface-2);font-size:13px;font-weight:500}
 

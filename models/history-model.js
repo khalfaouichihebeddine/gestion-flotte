@@ -16,6 +16,7 @@ const fieldLabels = {
   assurance_fin: 'Assurance',
   taxe_fin: 'Taxe / vignette',
   carte_fin: 'Carte d’exploitation',
+  prix_litre: 'Prix/L',
   nom: 'Nom',
   telephone: 'Téléphone',
   date_reparation: 'Date',

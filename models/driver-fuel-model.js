@@ -105,13 +105,16 @@ async function create(input) {
     if (vehicle.statut !== 'Actif') {
       throw requestError(409, 'Ce véhicule n’est pas actif et ne peut pas recevoir de saisie carburant.');
     }
-    if (vehicle.prix_litre == null || vehicle.prix_litre === '') {
-      throw requestError(409, 'Le prix par litre n’est pas défini pour ce véhicule. Contactez un administrateur.');
-    }
-    const prixLitre = decimal(vehicle.prix_litre, 'prix par litre');
-    const litres = Number((submission.montant / prixLitre).toFixed(3));
-    if (!Number.isFinite(litres) || litres <= 0 || litres > MAX_NUMERIC_12_3) {
-      throw requestError(400, 'Le montant et le prix par litre produisent une quantité de litres invalide.');
+    let prixLitre = null;
+    let litres = null;
+    let addedLitres = 0;
+    if (vehicle.prix_litre != null && vehicle.prix_litre !== '') {
+      prixLitre = decimal(vehicle.prix_litre, 'prix par litre');
+      litres = Number((submission.montant / prixLitre).toFixed(3));
+      if (!Number.isFinite(litres) || litres <= 0 || litres > MAX_NUMERIC_12_3) {
+        throw requestError(400, 'Le montant et le prix par litre produisent une quantité de litres invalide.');
+      }
+      addedLitres = litres;
     }
 
     const lastResult = await client.query(
@@ -146,49 +149,19 @@ async function create(input) {
       ]
     );
     const entry = entryResult.rows[0];
-    const month = entry.event_key.slice(0, 7);
-    const monthlyResult = await client.query(
-      'SELECT id, mois, litres, montant, index_debut, index_fin FROM carburant ' +
-      'WHERE vehicule_id = $1 AND LEFT(mois, 7) = $2 ' +
-      'ORDER BY mois DESC NULLS LAST, id DESC LIMIT 1 FOR UPDATE',
-      [submission.vehiculeId, month]
+    const insertFuel = await client.query(
+      'INSERT INTO carburant (vehicule_id, mois, litres, montant, index_debut, index_fin) ' +
+      'VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+      [
+        submission.vehiculeId,
+        entry.event_key,
+        addedLitres,
+        submission.montant,
+        lastOdometer,
+        submission.compteur
+      ]
     );
-    const monthlyRow = monthlyResult.rows[0];
-    let indexStart = monthlyRow ? monthlyRow.index_debut : lastOdometer;
-    if (monthlyRow && indexStart == null && Number(monthlyRow.litres || 0) === 0) {
-      const previousMonthResult = await client.query(
-        'SELECT index_fin FROM carburant WHERE vehicule_id = $1 AND id <> $2 ' +
-        'AND index_fin IS NOT NULL ' +
-        'AND (LEFT(mois, 7) < $3 OR (LEFT(mois, 7) = $3 AND id < $2)) ' +
-        'ORDER BY mois DESC NULLS LAST, id DESC LIMIT 1',
-        [submission.vehiculeId, monthlyRow.id, month]
-      );
-      indexStart = previousMonthResult.rows[0] ? previousMonthResult.rows[0].index_fin : null;
-    }
-    let fuelRecordId;
-    if (monthlyRow) {
-      const updateFuel = await client.query(
-        'UPDATE carburant SET litres = COALESCE(litres, 0) + $1, ' +
-        'montant = COALESCE(montant, 0) + $2, index_debut = COALESCE(index_debut, $3), ' +
-        'index_fin = GREATEST(COALESCE(index_fin, 0), $4) WHERE id = $5 RETURNING id',
-        [litres, submission.montant, indexStart, submission.compteur, monthlyRow.id]
-      );
-      fuelRecordId = updateFuel.rows[0].id;
-    } else {
-      const insertFuel = await client.query(
-        'INSERT INTO carburant (vehicule_id, mois, litres, montant, index_debut, index_fin) ' +
-        'VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
-        [
-          submission.vehiculeId,
-          month + '-01',
-          litres,
-          submission.montant,
-          indexStart,
-          submission.compteur
-        ]
-      );
-      fuelRecordId = insertFuel.rows[0].id;
-    }
+    const fuelRecordId = insertFuel.rows[0].id;
     const label = vehicle.matricule + ' · ' + entry.event_key.slice(0, 7);
     const details = [
       'Montant : ' + submission.montant.toFixed(3) + ' DT',

@@ -58,6 +58,7 @@ const initialMigrationSource = fs.readFileSync(path.join(migrationsDir, '001_ini
 const compatibilityMigrationSource = fs.readFileSync(path.join(migrationsDir, '002_server_start_adjustments.sql'), 'utf8');
 const sessionMigrationSource = fs.readFileSync(path.join(migrationsDir, '003_app_sessions.sql'), 'utf8');
 const vehicleFuelPriceMigrationSource = fs.readFileSync(path.join(migrationsDir, '010_vehicle_fuel_price.sql'), 'utf8');
+const nullableFuelPriceMigrationSource = fs.readFileSync(path.join(migrationsDir, '011_nullable_fuel_price.sql'), 'utf8');
 
 function createDriverFuelDbMock(options = {}) {
   const state = {
@@ -126,18 +127,19 @@ function createDriverFuelDbMock(options = {}) {
             return { rows: monthly ? [{ ...monthly }] : [] };
           }
           if (sql.startsWith('INSERT INTO carburant_saisies')) {
+            const entryIndex = state.nextEntryId++;
             const entry = {
-              id: String(state.nextEntryId++),
+              id: String(entryIndex),
               vehicule_id: values[0],
               user_id: values[1],
               montant: String(values[2]),
-              prix_litre: Number(values[3]).toFixed(3),
-              litres: String(values[4]),
+              prix_litre: values[3] == null ? null : Number(values[3]).toFixed(3),
+              litres: values[4] == null ? null : String(values[4]),
               compteur: values[5],
-              saisi_le: new Date('2026-12-17T10:00:00.000Z'),
+              saisi_le: new Date('2026-12-17T10:00:0' + (entryIndex - 1) + '.000Z'),
               client_uuid: values[6],
               note: values[7],
-              event_key: '2026-12-17T10:00:00.000000Z'
+              event_key: '2026-12-17T10:00:0' + (entryIndex - 1) + '.000000Z'
             };
             state.entries.push(entry);
             return { rows: [entry] };
@@ -361,13 +363,13 @@ test('an authenticated driver visiting the root is redirected to the driver dash
   assert.equal(redirectPath, '/saisie/');
 });
 
-test('vehicle creation with initial compteur and admin-set fuel price', async () => {
+test('vehicle creation omits initial compteur and fuel price from add-vehicle form', async () => {
   const { sandbox, makeEl, getState, setState, statusEl, calls } = createHarness();
   setState('ed = null; vehicleFormOpen = true;');
   const expectedYearEnd = new Date().getFullYear() + '-12-31';
   const vehHtml = sandbox.Veh();
-  assert.match(vehHtml, /id="vc"/);
-  assert.match(vehHtml, /Prix carburant \(DT\/L\).*id="vfp"/);
+  assert.doesNotMatch(vehHtml, /id="vc"/);
+  assert.doesNotMatch(vehHtml, /id="vfp"/);
   assert.ok(vehHtml.includes('value="' + expectedYearEnd + '"'));
 
   makeEl('m', { value: '123-TUN-456' });
@@ -379,29 +381,48 @@ test('vehicle creation with initial compteur and admin-set fuel price', async ()
   makeEl('as', { value: expectedYearEnd });
   makeEl('tx', { value: expectedYearEnd });
   makeEl('ci', { value: '' });
-  makeEl('vfp', { value: '2.500' });
-  makeEl('vc', { value: '0' });
-  const errEl = makeEl('e');
-  await sandbox.sv();
-  assert.match(errEl.textContent, /entier supérieur ou égal à 1/);
-
-  makeEl('vc', { value: '45000.5' });
-  await sandbox.sv();
-  assert.match(errEl.textContent, /entier supérieur ou égal à 1/);
-
-  makeEl('vc', { value: '45000' });
+  makeEl('e');
   await sandbox.sv();
   assert.equal(statusEl.textContent, '');
   assert.equal(getState('S.v.length'), 1);
-  assert.equal(getState('S.v[0].pl'), '2.5');
-  assert.equal(getState('S.f.length'), 1);
-  assert.equal(Number(getState('S.f[0].i1')), 45000);
+  assert.equal(getState('S.f.length'), 0);
   const vehicleSave = calls.find(call => call.url === '/api/data/vehicules' && call.method === 'POST');
-  assert.equal(vehicleSave.body.prix_litre, 2.5);
-  const vid = getState('S.v[0].id');
-  const ctx = sandbox.fuelContext(vid);
-  assert.equal(ctx.isFirst, false);
-  assert.equal(Number(ctx.startIdx), 45000);
+  assert.equal(Object.prototype.hasOwnProperty.call(vehicleSave.body, 'prix_litre'), false);
+});
+
+test('admin can set prix par litre directly on the fiche vehicule table', async () => {
+  const { sandbox, makeEl, getState, setState, statusEl, calls } = createHarness();
+  setState(`
+    currentRole = 'admin';
+    S.v = [{ id: '7', m: 'ABC-123', t: 'Voiture', b: 'CBK', c: '', st: 'Actif', vt: '', vt0: '', as: '', as0: '', tx: '', tx0: '', ci: '', ci0: '', pl: '' }];
+    S.f = [{ id: '18', v: '7', mo: '2026-12-01', l: '0', a: '100', i0: '10000', i1: '10500' }];
+    cur = '7';
+    tab = 'fiche';
+  `);
+
+  const fuelHtml = sandbox.Fuel(true);
+  assert.match(fuelHtml, /id="fp-18"/);
+  assert.match(fuelHtml, /id="vehFuelPrice"/);
+
+  makeEl('fp-18', { value: '2.500' });
+  await sandbox.saveFuelRowPrice('18');
+  assert.equal(statusEl.textContent, '');
+  assert.equal(Number(getState('S.f[0].l')), 40);
+  assert.equal(getState('S.v[0].pl'), '2.5');
+  const fuelUpdate = calls.find(call => call.url === '/api/data/carburant/18' && call.method === 'PUT');
+  assert.deepEqual(fuelUpdate.body, { litres: 40 });
+  const vehicleUpdate = calls.find(call => call.url === '/api/data/vehicules/7' && call.method === 'PUT');
+  assert.deepEqual(vehicleUpdate.body, { prix_litre: 2.5 });
+
+  const updatedHtml = sandbox.Fuel(true);
+  assert.match(updatedHtml, /40,00/);
+  assert.match(updatedHtml, /2,50/);
+  assert.match(updatedHtml, /8,00/);
+
+  makeEl('vehFuelPrice', { value: '2.800' });
+  await sandbox.saveVehicleFuelPrice();
+  assert.equal(statusEl.textContent, '');
+  assert.equal(getState('S.v[0].pl'), '2.8');
 });
 
 test('fiche preview cards, popups, repair add/edit, and full-page navigation', async () => {
@@ -413,6 +434,7 @@ test('fiche preview cards, popups, repair add/edit, and full-page navigation', a
   assert.match(previewHtml, /fiche-preview-card/);
   assert.match(previewHtml, /Ajouter une réparation/);
   assert.match(previewHtml, /Ajouter une consommation/);
+  assert.ok(previewHtml.indexOf('Suivi consommation') < previewHtml.indexOf('Historique'));
 
   // Add repair with N° pièce
   setState('repairFormOpen = true;');
@@ -452,16 +474,22 @@ test('fiche preview cards, popups, repair add/edit, and full-page navigation', a
   assert.match(sandbox.Fiche(), /Retour à la fiche/);
 });
 
-test('fuel period starts at second input and keeps index_debut chained on middle deletion', async () => {
+test('fuel view accepts montant on first entry, computes period between submissions, filters by month, and keeps index_debut chained on middle deletion', async () => {
   const { sandbox, makeEl, getState, setState } = createHarness();
-  const today = getState('todayISO()');
   setState(`
     S.v = [{ id: '1', m: '123-TUN-456', t: 'Voiture', b: 'CBK', c: '', st: 'Actif', vt: '2026-12-31', vt0: '', as: '2026-12-31', as0: '', tx: '2026-12-31', tx0: '', ci: '', ci0: '' }];
-    S.f = [{ id: '10', v: '1', mo: ${JSON.stringify(today)}, l: '0', a: '0', i0: '', i1: '45000' }];
+    S.f = [];
     cur = '1'; tab = 'fiche'; fuelFormOpen = true;
   `);
-  assert.doesNotMatch(getState('filteredFuel()[0].p'), /→/);
 
+  const firstDialogHtml = sandbox.Fuel();
+  assert.match(firstDialogHtml, /id="fmo"/);
+  assert.match(firstDialogHtml, /id="fm"/);
+  assert.match(firstDialogHtml, /id="fa"/);
+  assert.match(firstDialogHtml, /id="fc"/);
+  assert.match(firstDialogHtml, /id="fuelMonthFilter"/);
+
+  makeEl('fmo', { value: '2026-12' });
   makeEl('fm', { value: '100' });
   makeEl('fa', { value: '2' });
   const e2El = makeEl('e2');
@@ -471,21 +499,59 @@ test('fuel period starts at second input and keeps index_debut chained on middle
 
   makeEl('fc', { value: '45500' });
   await sandbox.sf();
-  assert.match(getState('filteredFuel()[0].p'), /^\d{2}\/\d{2}\/\d{4} → \d{2}\/\d{2}\/\d{4}$/);
-  assert.doesNotMatch(sandbox.Fuel(), /\.000/);
+  assert.equal(getState('filteredFuel()[0].m'), '12/2026');
+  const tableHtml = sandbox.Fuel();
+  assert.match(tableHtml, /<th>Mois<\/th>/);
+  assert.match(tableHtml, /<th>Période<\/th>/);
+  assert.doesNotMatch(tableHtml, /\.000/);
 
-  // Delete middle entry from a 3-row chain and verify next row's index_debut updates to prev row's index_fin
+  // Period between first submission and next submission uses first submission's montant/litres and compteur diff
   setState(`
     S.f = [
-      { id: '1', v: '1', mo: '2026-12-01', l: '0', a: '0', i0: '', i1: '10000' },
-      { id: '2', v: '1', mo: '2026-12-05', l: '40', a: '80', i0: '10000', i1: '10500' },
-      { id: '3', v: '1', mo: '2026-12-10', l: '50', a: '100', i0: '10500', i1: '11000' }
+      { id: '1', v: '1', mo: '2026-11-28T08:00:00Z', l: '50', a: '100', i0: '', i1: '10000' },
+      { id: '2', v: '1', mo: '2026-12-05T09:00:00Z', l: '40', a: '80', i0: '10000', i1: '10500' },
+      { id: '3', v: '1', mo: '2026-12-20T10:00:00Z', l: '60', a: '120', i0: '10500', i1: '11200' }
     ];
-    dl = '2';
+    fMonth = '';
   `);
+  const periods = JSON.parse(JSON.stringify(getState('filteredFuel()')));
+  assert.equal(periods.length, 3);
+  // Latest submission (id 3): no next submission yet
+  assert.equal(periods[0].x.id, '3');
+  assert.equal(periods[0].p, '20/12/2026');
+  assert.equal(periods[0].km, null);
+  assert.equal(periods[0].i1, '11200');
+  // Period 2 -> 3: uses submission 2's 40 L / 80 DT and diff 11200 - 10500 = 700 km -> 5.71 L/100
+  assert.equal(periods[1].x.id, '2');
+  assert.equal(periods[1].p, '05/12/2026 → 20/12/2026');
+  assert.equal(periods[1].i0, '10500');
+  assert.equal(periods[1].i1, '11200');
+  assert.equal(periods[1].km, 700);
+  // Period 1 -> 2: uses submission 1's 50 L / 100 DT and diff 10500 - 10000 = 500 km -> 10.00 L/100
+  assert.equal(periods[2].x.id, '1');
+  assert.equal(periods[2].p, '28/11/2026 → 05/12/2026');
+  assert.equal(periods[2].i0, '10000');
+  assert.equal(periods[2].i1, '10500');
+  assert.equal(periods[2].km, 500);
+  const fullHtml = sandbox.Fuel(true);
+  assert.match(fullHtml, /10,00/);
+  assert.match(fullHtml, /5,71/);
+
+  // Month filter selects matching month only
+  setState(`fMonth = '2026-12';`);
+  assert.equal(getState('filteredFuel().length'), 2);
+  setState(`fMonth = '2026-11';`);
+  assert.equal(getState('filteredFuel().length'), 1);
+  assert.equal(getState('filteredFuel()[0].m'), '11/2026');
+  assert.equal(getState('filteredFuel()[0].p'), '28/11/2026 → 05/12/2026');
+  setState(`fMonth = ''; dl = '2';`);
+
+  // Delete middle entry from a 3-row chain and verify next row's index_debut updates to prev row's index_fin
   await sandbox.xr('2', 'f');
   assert.equal(getState('S.f.length'), 2);
   assert.equal(getState("S.f.find(x => x.id === '3').i0"), '10000');
+  assert.equal(getState('filteredFuel()[1].p'), '28/11/2026 → 20/12/2026');
+  assert.equal(getState('filteredFuel()[1].km'), 1200);
 });
 
 test('admin fuel view calculates consumption from merged monthly totals', () => {
@@ -676,7 +742,8 @@ test('numbered migrations, MVC layers, and user/session schema are configured', 
     '007_chauffeur_email.sql',
     '008_login_lockout.sql',
     '009_unique_driver_access.sql',
-    '010_vehicle_fuel_price.sql'
+    '010_vehicle_fuel_price.sql',
+    '011_nullable_fuel_price.sql'
   ]);
   assert.match(initialMigrationSource, /vehicules_chauffeur_id_idx/);
   assert.match(initialMigrationSource, /reparations_vehicule_id_idx/);
@@ -696,6 +763,8 @@ test('numbered migrations, MVC layers, and user/session schema are configured', 
   assert.match(driverFuelMigrationSource, /compteur INTEGER NOT NULL CHECK \(compteur >= 1\)/);
   assert.match(driverFuelMigrationSource, /client_uuid UUID NOT NULL UNIQUE/);
   assert.match(vehicleFuelPriceMigrationSource, /ADD COLUMN IF NOT EXISTS prix_litre NUMERIC\(12, 3\)/);
+  assert.match(nullableFuelPriceMigrationSource, /ALTER COLUMN prix_litre DROP NOT NULL/);
+  assert.match(nullableFuelPriceMigrationSource, /ALTER COLUMN litres DROP NOT NULL/);
   assert.match(driverRoleMigrationSource, /CHECK \(role IN \('admin', 'viewer', 'driver'\)\)/);
   assert.match(driverRoleMigrationSource, /chauffeur_id BIGINT REFERENCES chauffeurs\(id\) ON DELETE SET NULL/);
   assert.match(chauffeurEmailMigrationSource, /ADD COLUMN IF NOT EXISTS email TEXT/);
@@ -748,7 +817,9 @@ test('numbered migrations, MVC layers, and user/session schema are configured', 
   assert.match(driverRoutesSource, /router\.get\('\/vehicles\/:id\/odometer'/);
   assert.match(driverRoutesSource, /router\.get\('\/fuel'/);
   assert.match(driverRoutesSource, /router\.post\('\/fuel'/);
-  assert.match(pageRoutesSource, /router\.use\(rejectDriver\)/);
+  assert.doesNotMatch(pageRoutesSource, /router\.use\(rejectDriver\)/);
+  assert.match(pageRoutesSource, /router\.get\('\/script\.js', rejectDriver, pageController\.script\)/);
+  assert.match(pageRoutesSource, /router\.get\('\/style\.css', rejectDriver, pageController\.style\)/);
   assert.match(serverSource, /app\.use\('\/api\/driver', driverRoutes\)/);
   assert.match(serverSource, /app\.use\('\/api\/admin', adminDriverRoutes\)/);
   assert.match(adminDriverRoutesSource, /router\.use\(requireAdmin\)/);
@@ -1433,12 +1504,12 @@ test('driver fuel entries create a linked fuel event and transactional history w
     assert.equal(first.entry.litres, '50');
     assert.equal(first.entry.prix_litre, '2.000');
     assert.equal(database.state.entries.length, 1);
-    assert.equal(database.state.fuel.length, 1);
-    assert.equal(database.state.fuel[0].litres, 60);
-    assert.equal(database.state.fuel[0].montant, 120);
-    assert.equal(database.state.fuel[0].index_debut, 11000);
-    assert.equal(database.state.fuel[0].index_fin, 13000);
-    assert.equal(database.state.fuel[0].mois, '2026-12-01');
+    assert.equal(database.state.fuel.length, 2);
+    assert.equal(database.state.fuel[1].litres, 50);
+    assert.equal(database.state.fuel[1].montant, 100);
+    assert.equal(database.state.fuel[1].index_debut, 12000);
+    assert.equal(database.state.fuel[1].index_fin, 13000);
+    assert.equal(database.state.fuel[1].mois, '2026-12-17T10:00:00.000000Z');
     assert.deepEqual(database.state.history, [{
       action: 'Ajout',
       entite: 'Carburant',
@@ -1455,17 +1526,18 @@ test('driver fuel entries create a linked fuel event and transactional history w
       clientUuid: '8a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
     });
     assert.equal(second.duplicate, false);
-    assert.equal(database.state.fuel.length, 1);
-    assert.equal(database.state.fuel[0].index_debut, 11000);
-    assert.equal(database.state.fuel[0].index_fin, 14000);
-    assert.equal(database.state.fuel[0].litres, 85);
-    assert.equal(database.state.fuel[0].montant, 170);
+    assert.equal(database.state.fuel.length, 3);
+    assert.equal(database.state.fuel[2].index_debut, 13000);
+    assert.equal(database.state.fuel[2].index_fin, 14000);
+    assert.equal(database.state.fuel[2].litres, 25);
+    assert.equal(database.state.fuel[2].montant, 50);
+    assert.equal(database.state.fuel[2].mois, '2026-12-17T10:00:01.000000Z');
 
     const retry = await driverFuelModel.create(submission);
     assert.equal(retry.duplicate, true);
     assert.equal(retry.entry.id, first.entry.id);
     assert.equal(database.state.entries.length, 2);
-    assert.equal(database.state.fuel.length, 1);
+    assert.equal(database.state.fuel.length, 3);
     assert.equal(database.state.history.length, 2);
     assert.equal(database.releases, 3);
 
@@ -1474,7 +1546,7 @@ test('driver fuel entries create a linked fuel event and transactional history w
       error => error.status === 409 && /déjà associé à une autre saisie/.test(error.message)
     );
     assert.equal(database.state.entries.length, 2);
-    assert.equal(database.state.fuel.length, 1);
+    assert.equal(database.state.fuel.length, 3);
     assert.equal(database.releases, 4);
   } finally {
     pool.connect = originalConnect;
@@ -1509,7 +1581,7 @@ test('driver fuel entry creates a monthly record from the preceding odometer whe
     assert.deepEqual(database.state.fuel[1], {
       id: '1',
       vehicule_id: '7',
-      mois: '2026-12-01',
+      mois: '2026-12-17T10:00:00.000000Z',
       litres: 50,
       montant: 100,
       index_debut: 12000,
@@ -1538,7 +1610,7 @@ test('driver fuel entry rejects invalid amount and odometer values', () => {
   assert.throws(() => driverFuelModel.validateSubmission({ ...base, clientUuid: 'not-a-uuid' }), /Identifiant client invalide/);
 });
 
-test('driver fuel entry requires an admin-configured price for the selected vehicle', async () => {
+test('driver fuel entry auto-adds montant and odometer to fiche vehicule even before admin sets fuel price', async () => {
   const originalConnect = pool.connect;
   const database = createDriverFuelDbMock({
     vehicle: { id: '7', matricule: 'ABC-123', statut: 'Actif', prix_litre: null }
@@ -1546,20 +1618,40 @@ test('driver fuel entry requires an admin-configured price for the selected vehi
   pool.connect = database.poolStub.connect;
 
   try {
-    await assert.rejects(
-      driverFuelModel.create({
-        vehiculeId: '7',
-        userId: '9',
-        email: 'conducteur@example.com',
-        montant: 20,
-        compteur: 100,
-        clientUuid: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
-      }),
-      error => error.status === 409 && /prix par litre n’est pas défini/.test(error.message)
-    );
-    assert.equal(database.state.entries.length, 0);
-    assert.equal(database.state.fuel.length, 0);
-    assert.ok(database.queries.some(query => query.sql === 'ROLLBACK'));
+    const first = await driverFuelModel.create({
+      vehiculeId: '7',
+      userId: '9',
+      email: 'conducteur@example.com',
+      montant: 125,
+      compteur: 600,
+      clientUuid: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
+    });
+    assert.equal(first.duplicate, false);
+    assert.equal(first.entry.prix_litre, null);
+    assert.equal(first.entry.litres, null);
+    assert.equal(first.entry.montant, '125');
+    assert.equal(first.entry.compteur, 600);
+    assert.equal(database.state.entries.length, 1);
+    assert.equal(database.state.fuel.length, 1);
+    assert.equal(database.state.fuel[0].montant, 125);
+    assert.equal(database.state.fuel[0].litres, 0);
+    assert.equal(database.state.fuel[0].index_debut, null);
+    assert.equal(database.state.fuel[0].index_fin, 600);
+
+    const second = await driverFuelModel.create({
+      vehiculeId: '7',
+      userId: '9',
+      email: 'conducteur@example.com',
+      montant: 80,
+      compteur: 1100,
+      clientUuid: '8a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
+    });
+    assert.equal(second.duplicate, false);
+    assert.equal(database.state.fuel.length, 2);
+    assert.equal(database.state.fuel[1].montant, 80);
+    assert.equal(database.state.fuel[1].index_debut, 600);
+    assert.equal(database.state.fuel[1].index_fin, 1100);
+    assert.ok(database.queries.some(query => query.sql === 'COMMIT'));
   } finally {
     pool.connect = originalConnect;
   }
@@ -1793,6 +1885,10 @@ test('Express app builds and serves the driver pages with strict path-scoped CSP
     const page = await fetch(origin + '/saisie/');
     const html = await page.text();
     assert.equal(page.status, 200);
+    assert.match(html, /Gestion de flotte/);
+    assert.match(html, /id="themeSelect"/);
+    assert.match(html, /<h2 id="loginTitle">Connexion<\/h2>/);
+    assert.doesNotMatch(html, /Connexion chauffeur/);
     assert.match(html, /Saisie carburant/);
     assert.match(html, /\/saisie\/app\.js/);
     assert.match(html, /inputmode="decimal"/);
@@ -1813,12 +1909,16 @@ test('Express app builds and serves the driver pages with strict path-scoped CSP
     const scriptText = await script.text();
     assert.equal(script.status, 200);
     assert.match(scriptText, /\/api\/driver\/fuel/);
+    assert.match(scriptText, /isAdminPanelRole/);
+    assert.match(scriptText, /window\.location\.assign\('\/'\)/);
     assert.doesNotMatch(scriptText, /on(click|submit|input)\s*=/i);
 
     const style = await fetch(origin + '/saisie/app.css');
     assert.equal(style.status, 200);
     assert.match(style.headers.get('content-security-policy'), /style-src 'self'/);
-    assert.match(await style.text(), /prefers-color-scheme: dark/);
+    const styleText = await style.text();
+    assert.match(styleText, /prefers-color-scheme:\s*dark/);
+    assert.match(styleText, /--ac:\s*#124d82/);
 
     const manifestResponse = await fetch(origin + '/saisie/manifest.webmanifest');
     const manifest = await manifestResponse.json();
@@ -1848,6 +1948,93 @@ test('Express app builds and serves the driver pages with strict path-scoped CSP
     assert.equal(adminPage.status, 200);
     assert.match(adminPage.headers.get('content-security-policy'), /unsafe-inline/);
   } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+test('driver HTTP session reaches auth and driver endpoints, redirects root, and stays 403 on admin assets and data routes', async () => {
+  const { app } = require('../server');
+  const originalAuthenticate = authModel.authenticate;
+  const originalInvalidate = userModel.invalidateSessions;
+  const originalFindActiveById = userModel.findActiveById;
+  const originalQuery = pool.query;
+  const sessions = new Map();
+  const server = http.createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+
+  pool.query = async (sql, values = []) => {
+    if (sql.includes('SELECT sess FROM "app_sessions"')) {
+      const sess = sessions.get(values[0]);
+      return { rows: sess ? [{ sess: JSON.parse(JSON.stringify(sess)) }] : [] };
+    }
+    if (sql.includes('INSERT INTO "app_sessions"')) {
+      const sid = values[2];
+      const sess = typeof values[0] === 'string' ? JSON.parse(values[0]) : JSON.parse(JSON.stringify(values[0]));
+      sessions.set(sid, sess);
+      return { rows: [{ sid }] };
+    }
+    if (sql.includes('UPDATE "app_sessions"')) {
+      const sid = values[1];
+      return { rows: sessions.has(sid) ? [{ sid }] : [] };
+    }
+    if (sql.includes('DELETE FROM "app_sessions"')) {
+      sessions.delete(values[0]);
+      return { rows: [] };
+    }
+    throw new Error('Unexpected pool.query in HTTP session test: ' + sql);
+  };
+  userModel.invalidateSessions = async () => {};
+  userModel.findActiveById = async id => ({ id: String(id), role: 'driver', email: 'driver@example.com' });
+  authModel.authenticate = async email => {
+    if (email === 'driver@example.com') return { id: '42', role: 'driver', email };
+    if (email === 'admin@example.com') return { id: '1', role: 'admin', email };
+    return null;
+  };
+
+  try {
+    const loginRes = await fetch(origin + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'driver@example.com', password: 'secret' })
+    });
+    assert.equal(loginRes.status, 200);
+    assert.deepEqual(await loginRes.json(), { authenticated: true, role: 'driver', userId: '42' });
+    const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+
+    const rootRes = await fetch(origin + '/', { headers: { Cookie: cookie }, redirect: 'manual' });
+    assert.equal(rootRes.status, 302);
+    assert.equal(rootRes.headers.get('location'), '/saisie/');
+
+    const meRes = await fetch(origin + '/api/auth/me', { headers: { Cookie: cookie } });
+    assert.equal(meRes.status, 200);
+    assert.deepEqual(await meRes.json(), { authenticated: true, role: 'driver', userId: '42' });
+
+    for (const blockedPath of ['/script.js', '/style.css', '/api/data/vehicules']) {
+      const blockedRes = await fetch(origin + blockedPath, { headers: { Cookie: cookie } });
+      assert.equal(blockedRes.status, 403);
+      assert.deepEqual(await blockedRes.json(), { error: 'Accès interdit aux conducteurs.' });
+    }
+
+    const adminSwitchRes = await fetch(origin + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ email: 'admin@example.com', password: 'secret' })
+    });
+    assert.equal(adminSwitchRes.status, 200);
+    assert.deepEqual(await adminSwitchRes.json(), { authenticated: true, role: 'admin' });
+    const adminCookie = adminSwitchRes.headers.get('set-cookie').split(';')[0];
+
+    const logoutRes = await fetch(origin + '/api/auth/logout', {
+      method: 'POST',
+      headers: { Cookie: adminCookie }
+    });
+    assert.equal(logoutRes.status, 204);
+  } finally {
+    authModel.authenticate = originalAuthenticate;
+    userModel.invalidateSessions = originalInvalidate;
+    userModel.findActiveById = originalFindActiveById;
+    pool.query = originalQuery;
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 });

@@ -31,8 +31,7 @@ router.get('/saisie/service-worker.js', pageController.saisieServiceWorker);
 router.get('/saisie/icons/:name', pageController.saisieIcon);
 
 router.get('/', pageController.index);
-router.use(rejectDriver);
-router.get('/script.js', pageController.script);
-router.get('/style.css', pageController.style);
+router.get('/script.js', rejectDriver, pageController.script);
+router.get('/style.css', rejectDriver, pageController.style);
 
 module.exports = router;

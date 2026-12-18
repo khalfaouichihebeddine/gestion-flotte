@@ -3,8 +3,8 @@ const B = ['CBK', 'CBK Distribution', 'SBE', 'SBPI', 'Avibus'], T = ['Camion', '
 const emptyState = () => ({ v: [], r: [], f: [], d: [] });
 let savedView = {}; try { savedView = JSON.parse(localStorage.getItem('flotte_view') || '{}') || {} } catch (e) { }
 const validTabs = ['dash', 'fiche', 'drv', 'hist', 'bk'];
-let S = emptyState(), H = [], tab = validTabs.includes(savedView.tab) ? savedView.tab : 'dash', fb = '', ed = null, edd = null, edr = null, op = null, cur = savedView.cur || null, kp = null, rn = null, q = '', rf = '', ff = '', fFrom = '', fTo = '', dl = null, sortBy = 'urg', histFilter = '', histSearch = '';
-let authenticated = false, loading = true, dataReady = false, saving = false, vehicleFormOpen = false, driverFormOpen = false, repairFormOpen = false, fuelFormOpen = false, ficheSection = null, rowMenu = null, statusFilter = '', statusFilterOpen = null, statusMenu = null;
+let S = emptyState(), H = [], tab = validTabs.includes(savedView.tab) ? savedView.tab : 'dash', fb = '', ed = null, edd = null, edr = null, op = null, cur = savedView.cur || null, kp = null, rn = null, q = '', rf = '', ff = '', fMonth = '', dl = null, sortBy = 'urg', histFilter = '', histSearch = '';
+let authenticated = false, loading = true, dataReady = false, saving = false, vehicleFormOpen = false, driverFormOpen = false, repairFormOpen = false, fuelFormOpen = false, editFuelPriceId = null, ficheSection = null, rowMenu = null, statusFilter = '', statusFilterOpen = null, statusMenu = null;
 let currentRole = null, driverAccess = [], accessFormAction = null, accessChauffeurId = null, credentialCard = null, accessError = '', credentialMessage = '';
 let themePreference = 'auto';
 try { const savedTheme = localStorage.getItem('flotte_theme'); if (['auto', 'light', 'dark'].includes(savedTheme)) themePreference = savedTheme } catch (e) { }
@@ -26,7 +26,7 @@ const normalizeStatut = s => s === 'Panne' ? 'En panne' : STATUTS.includes(s) ? 
 const statutBadgeClass = s => ({ Actif: 'ok', 'Non actif': 'mu', 'En panne': 'er' }[normalizeStatut(s)] || 'ok');
 const statutBadge = s => '<span class="b ' + statutBadgeClass(s) + '">' + E(normalizeStatut(s)) + '</span>';
 const statusButtons = v => '<div class="status-btn-group" role="group" aria-label="Changer le statut">' + STATUTS.map(st => '<button type="button" class="s status-btn' + (v.st === st ? ' is-current is-' + statutBadgeClass(st) : '') + '" onclick="setVehicleStatus(\'' + v.id + '\',\'' + st + '\')"' + (v.st === st ? ' aria-pressed="true"' : ' aria-pressed="false"') + '>' + E(st) + '</button>').join('') + '</div>';
-const vehicleRow = (v, chauffeur_id) => ({ matricule: v.m, type: nullIfBlank(v.t), filiale: nullIfBlank(v.b), chauffeur_id, statut: normalizeStatut(v.st), visite_fin: nullIfBlank(v.vt), visite_debut: nullIfBlank(v.vt0), assurance_fin: nullIfBlank(v.as), assurance_debut: nullIfBlank(v.as0), taxe_fin: nullIfBlank(v.tx), taxe_debut: nullIfBlank(v.tx0), carte_fin: nullIfBlank(v.ci), carte_debut: nullIfBlank(v.ci0), prix_litre: v.pl === '' || v.pl == null ? null : Number(v.pl) });
+const vehicleRow = (v, chauffeur_id) => ({ matricule: v.m, type: nullIfBlank(v.t), filiale: nullIfBlank(v.b), chauffeur_id, statut: normalizeStatut(v.st), visite_fin: nullIfBlank(v.vt), visite_debut: nullIfBlank(v.vt0), assurance_fin: nullIfBlank(v.as), assurance_debut: nullIfBlank(v.as0), taxe_fin: nullIfBlank(v.tx), taxe_debut: nullIfBlank(v.tx0), carte_fin: nullIfBlank(v.ci), carte_debut: nullIfBlank(v.ci0), ...(v.pl !== undefined ? { prix_litre: v.pl === '' || v.pl == null ? null : Number(v.pl) } : {}) });
 const isoDate = d => {
   const s = blank(d).trim();
   if (!s) return '';
@@ -48,6 +48,10 @@ async function request(path, options = {}) {
   if (!response.ok) {
     if (response.status === 401 && path !== '/api/auth/login') {
       authenticated = false; currentRole = null; driverAccess = []; credentialCard = null; accessFormAction = null; loading = false; dataReady = false; S = emptyState(); R()
+    }
+    if (response.status === 403 && result && result.error === 'Accès interdit aux conducteurs.') {
+      window.location.assign('/saisie/');
+      return null;
     }
     throw new Error(result && result.error ? result.error : 'Erreur réseau.');
   }
@@ -81,6 +85,15 @@ async function loadData() {
 async function refreshHistory() {
   try { H = mapHistory(await selectAll('historique')); if (tab === 'hist') R() }
   catch (error) { setStatus('Chargement de l’historique impossible : ' + (error.message || 'erreur inconnue')) }
+}
+async function refreshFuel() {
+  try {
+    const fuel = await selectAll('carburant');
+    S.f = fuel.map(x => ({ id: String(x.id), v: String(x.vehicule_id), mo: blank(x.mois), l: blank(x.litres), a: blank(x.montant), i0: blank(x.index_debut), i1: blank(x.index_fin) }));
+    if (tab === 'fiche') R();
+  } catch (error) {
+    setStatus('Chargement du carburant impossible : ' + (error.message || 'erreur inconnue'));
+  }
 }
 async function insertOne(table, row, upsert = false) { return request('/api/data/' + table + (upsert ? '?upsert=1' : ''), { method: 'POST', body: row }) }
 async function updateOne(table, id, row) { return request('/api/data/' + table + '/' + encodeURIComponent(id), { method: 'PUT', body: row }) }
@@ -120,8 +133,13 @@ function badge(d, s) {
 const opt = (a, s) => a.map(x => '<option' + (x === s ? ' selected' : '') + '>' + E(x) + '</option>').join('');
 const vopt = (s, all) => (all ? '<option value="">Tous les véhicules</option>' : '') + vs().map(v => '<option value="' + v.id + '"' + (v.id === s ? ' selected' : '') + '>' + E(v.m) + ' — ' + E(v.b) + '</option>').join('');
 function openTab(nextTab) {
-  tab = nextTab; ficheSection = null; dl = null; closeDashMenus(); R();
+  tab = nextTab; ficheSection = null; editFuelPriceId = null; dl = null; closeDashMenus(); R();
   if (nextTab === 'hist') refreshHistory();
+  if (nextTab === 'fiche') refreshFuel();
+}
+function openVehicleFiche(id) {
+  cur = id; ficheSection = null; editFuelPriceId = null; closeDashMenus(); tab = 'fiche'; R(); scrollTo(0, 0);
+  refreshFuel();
 }
 function R() {
   if (!validTabs.includes(tab)) tab = 'dash';
@@ -285,7 +303,7 @@ function Dash() {
     '<div class="kpi-card kpi-danger' + (kp === 'er' ? ' is-active' : '') + '" onclick="closeDashMenus();kp=kp===\'er\'?null:\'er\';R()"><span class="kpi-label">Expirés</span><b>' + ex + '</b></div>' +
     '</div>' + statusCard() + kl(al) +
     '<div class="c" style="display:' + (kp ? 'none' : 'block') + '"><div class="card-head"><h2>Tous les véhicules <span class="count-pill">' + list.length + '</span></h2><div class="card-actions"><input id="q" class="search-input" type="search" autocomplete="off" placeholder="Rechercher : matricule, chauffeur…" value="' + E(q) + '" oninput="sq(this)">' + statusFilterBtn + sortSel + exportBtn('exportVehiclesExcel()', !list.length, 'Exporter la liste des véhicules en Excel') + '<button class="p" onclick="ed=null;closeDashMenus();vehicleFormOpen=true;R()">Ajouter un véhicule</button></div></div>' + (vehicles.length ? (list.length ? '<div class="sc"><table class="fleet-table"><tr><th>Matricule</th><th>Type</th><th>Filiale</th><th>Chauffeur</th><th>Statut</th><th>Visite tech.</th><th>Assurance</th><th>Taxe / vignette</th><th>Carte d’exploit.</th><th></th></tr>' +
-      list.map(v => '<tr class="' + (urg(v) < 0 ? 'row-er' : urg(v) <= 20 ? 'row-wa' : '') + '"><td><button class="s plate-btn" onclick="cur=\'' + v.id + '\';ficheSection=null;closeDashMenus();tab=\'fiche\';R();scrollTo(0,0)">' + E(v.m) + '</button></td><td><span class="type-text">' + E(v.t) + '</span></td><td><span class="tag">' + E(v.b) + '</span></td><td>' + dc(v.c) + '</td><td><button type="button" class="b ' + statutBadgeClass(v.st) + ' status-badge-btn' + (statusMenu && statusMenu.id === v.id ? ' is-open' : '') + '" onclick="toggleRowStatusMenu(event,\'' + v.id + '\')" title="Changer le statut" aria-expanded="' + (statusMenu && statusMenu.id === v.id ? 'true' : 'false') + '">' + E(normalizeStatut(v.st)) + '</button></td><td>' + badge(v.vt, v.vt0) + '</td><td>' + badge(v.as, v.as0) + '</td><td>' + badge(v.tx, v.tx0) + '</td><td>' + (v.t === 'Camion' ? badge(v.ci, v.ci0) : '<span class="no">—</span>') + '</td><td><button type="button" class="s icon-action row-menu-btn' + (rowMenu && rowMenu.id === v.id ? ' is-open' : '') + '" onclick="toggleRowMenu(event,\'' + v.id + '\')" title="Options" aria-label="Options" aria-expanded="' + (rowMenu && rowMenu.id === v.id ? 'true' : 'false') + '">' + menuIcon + '</button></td></tr>').join('') + '</table></div><div class="m table-legend"><span class="legend-dot is-wa"></span> Orange : 20 jours ou moins <span class="legend-sep">·</span> <span class="legend-dot is-er"></span> Rouge : expiré <span class="legend-sep">·</span> Trié par : ' + E(sortLabel.toLowerCase()) + '</div>' : '<div class="m">Aucun véhicule pour ce filtre.</div>') : '<div class="m">Aucun véhicule. Ajoutez-en depuis le bouton ci-dessus.</div>') + '</div>' + menu + filterMenu + rowStatusMenu
+      list.map(v => '<tr class="' + (urg(v) < 0 ? 'row-er' : urg(v) <= 20 ? 'row-wa' : '') + '"><td><button class="s plate-btn" onclick="openVehicleFiche(\'' + v.id + '\')">' + E(v.m) + '</button></td><td><span class="type-text">' + E(v.t) + '</span></td><td><span class="tag">' + E(v.b) + '</span></td><td>' + dc(v.c) + '</td><td><button type="button" class="b ' + statutBadgeClass(v.st) + ' status-badge-btn' + (statusMenu && statusMenu.id === v.id ? ' is-open' : '') + '" onclick="toggleRowStatusMenu(event,\'' + v.id + '\')" title="Changer le statut" aria-expanded="' + (statusMenu && statusMenu.id === v.id ? 'true' : 'false') + '">' + E(normalizeStatut(v.st)) + '</button></td><td>' + badge(v.vt, v.vt0) + '</td><td>' + badge(v.as, v.as0) + '</td><td>' + badge(v.tx, v.tx0) + '</td><td>' + (v.t === 'Camion' ? badge(v.ci, v.ci0) : '<span class="no">—</span>') + '</td><td><button type="button" class="s icon-action row-menu-btn' + (rowMenu && rowMenu.id === v.id ? ' is-open' : '') + '" onclick="toggleRowMenu(event,\'' + v.id + '\')" title="Options" aria-label="Options" aria-expanded="' + (rowMenu && rowMenu.id === v.id ? 'true' : 'false') + '">' + menuIcon + '</button></td></tr>').join('') + '</table></div><div class="m table-legend"><span class="legend-dot is-wa"></span> Orange : 20 jours ou moins <span class="legend-sep">·</span> <span class="legend-dot is-er"></span> Rouge : expiré <span class="legend-sep">·</span> Trié par : ' + E(sortLabel.toLowerCase()) + '</div>' : '<div class="m">Aucun véhicule pour ce filtre.</div>') : '<div class="m">Aucun véhicule. Ajoutez-en depuis le bouton ci-dessus.</div>') + '</div>' + menu + filterMenu + rowStatusMenu
 }
 const docExportStatus = d => { const n = days(d); if (n === null) return '—'; return n < 0 ? 'Expiré (' + (-n) + ' j)' : n === 0 ? 'Aujourd’hui' : n <= 20 ? 'À renouveler (' + n + ' j)' : 'Valide (' + n + ' j)' };
 function xlsxColName(index) { let s = ''; for (let n = index + 1; n > 0;) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26) } return s }
@@ -372,25 +390,16 @@ function statusCard() {
   const st = kp.slice(3), L = sortVehicles(vs().filter(v => normalizeStatut(v.st) === st));
   return '<div class="c"><div class="card-head"><h2>Véhicules · ' + E(st) + ' <span class="count-pill">' + L.length + '</span></h2><div class="card-actions">' + exportBtn('exportStatusVehiclesExcel()', !L.length, 'Exporter la liste ' + st + ' en Excel') + '<button class="s" onclick="kp=null;R()">Retour à tous les véhicules</button></div></div>' +
     (L.length ? '<div class="sc"><table><tr><th>Matricule</th><th>Type</th><th>Filiale</th><th>Chauffeur</th><th>Téléphone</th><th>Statut</th><th>Changer le statut</th></tr>' +
-      L.map(v => '<tr><td><button class="s plate-btn" onclick="cur=\'' + v.id + '\';ficheSection=null;tab=\'fiche\';R();scrollTo(0,0)">' + E(v.m) + '</button></td><td><span class="type-text">' + E(v.t) + '</span></td><td><span class="tag">' + E(v.b) + '</span></td><td>' + dc(v.c) + '</td><td>' + tel(v.c) + '</td><td>' + statutBadge(v.st) + '</td><td>' + statusButtons(v) + '</td></tr>').join('') +
+      L.map(v => '<tr><td><button class="s plate-btn" onclick="openVehicleFiche(\'' + v.id + '\')">' + E(v.m) + '</button></td><td><span class="type-text">' + E(v.t) + '</span></td><td><span class="tag">' + E(v.b) + '</span></td><td>' + dc(v.c) + '</td><td>' + tel(v.c) + '</td><td>' + statutBadge(v.st) + '</td><td>' + statusButtons(v) + '</td></tr>').join('') +
       '</table></div>' : '<div class="m">Aucun véhicule avec ce statut.</div>') + '</div>';
 }
 function kl(al) {
   if (kp !== 'wa' && kp !== 'er') return ''; const L = al.filter(a => kp === 'er' ? a.n < 0 : a.n >= 0);
-  return '<div class="c"><div class="card-head"><h2>' + (kp === 'er' ? 'Documents expirés' : 'À renouveler (20 jours ou moins)') + ' <span class="count-pill">' + L.length + '</span></h2><button class="s" onclick="kp=null;R()">Retour à tous les véhicules</button></div>' + (L.length ? '<div class="sc"><table><tr><th>Matricule</th><th>Filiale</th><th>Chauffeur</th><th>Téléphone</th><th>Document</th><th>Échéance</th><th></th></tr>' + L.map(a => '<tr><td><button class="s plate-btn" onclick="cur=\'' + a.v.id + '\';ficheSection=null;tab=\'fiche\';R();scrollTo(0,0)">' + E(a.v.m) + '</button></td><td><span class="tag">' + E(a.v.b) + '</span></td><td>' + dc(a.v.c) + '</td><td>' + tel(a.v.c) + '</td><td>' + E(a.d) + '</td><td>' + badge(a.date, a.s) + '</td><td><button class="s" onclick="rn=\'' + a.v.id + '|' + dk(a.d) + '\';R()">Renouveler</button></td></tr>' + (rn === a.v.id + '|' + dk(a.d) ? '<tr class="renew-row"><td colspan="7"><div class="g"><label>Date fin (nouvelle échéance)<input type="date" id="rd1"></label></div><div class="renew-actions"><button class="p" onclick="rs(\'' + a.v.id + '\',\'' + dk(a.d) + '\')">Enregistrer</button> <button onclick="rn=null;R()">Annuler</button> <span class="err" id="e3"></span></div></td></tr>' : '')).join('') + '</table></div>' : '<div class="m">Aucun document.</div>') + '</div>'
+  return '<div class="c"><div class="card-head"><h2>' + (kp === 'er' ? 'Documents expirés' : 'À renouveler (20 jours ou moins)') + ' <span class="count-pill">' + L.length + '</span></h2><button class="s" onclick="kp=null;R()">Retour à tous les véhicules</button></div>' + (L.length ? '<div class="sc"><table><tr><th>Matricule</th><th>Filiale</th><th>Chauffeur</th><th>Téléphone</th><th>Document</th><th>Échéance</th><th></th></tr>' + L.map(a => '<tr><td><button class="s plate-btn" onclick="openVehicleFiche(\'' + a.v.id + '\')">' + E(a.v.m) + '</button></td><td><span class="tag">' + E(a.v.b) + '</span></td><td>' + dc(a.v.c) + '</td><td>' + tel(a.v.c) + '</td><td>' + E(a.d) + '</td><td>' + badge(a.date, a.s) + '</td><td><button class="s" onclick="rn=\'' + a.v.id + '|' + dk(a.d) + '\';R()">Renouveler</button></td></tr>' + (rn === a.v.id + '|' + dk(a.d) ? '<tr class="renew-row"><td colspan="7"><div class="g"><label>Date fin (nouvelle échéance)<input type="date" id="rd1"></label></div><div class="renew-actions"><button class="p" onclick="rs(\'' + a.v.id + '\',\'' + dk(a.d) + '\')">Enregistrer</button> <button onclick="rn=null;R()">Annuler</button> <span class="err" id="e3"></span></div></td></tr>' : '')).join('') + '</table></div>' : '<div class="m">Aucun document.</div>') + '</div>'
 }
 const urg = v => Math.min(...docsOf(v).map(d => { const n = days(d[1]); return n === null ? 99999 : n }));
-function vehicleCompteurState(id) {
-  if (!id) return { editable: true, value: '' };
-  const rows = S.f.filter(x => x.v === id);
-  const { last, baselineRow } = fuelContext(id);
-  if (!last) return { editable: true, value: '' };
-  if (baselineRow && rows.length === 1) return { editable: true, value: baselineRow.i1 === '' || baselineRow.i1 == null ? '' : String(Math.round(Number(baselineRow.i1))) };
-  return { editable: false, value: String(Math.round(Number(last.i1))), baselineRow: null };
-}
 function Veh() {
   const v = ed ? vf(ed) || {} : {};
-  const compteur = vehicleCompteurState(ed);
   const defaultYearEnd = new Date().getFullYear() + '-12-31';
   const f = '<dialog id="vehicleDialog" class="driver-dialog vehicle-dialog" oncancel="vehicleFormOpen=false;ed=null;R()"><h2>' + (ed ? 'Modifier le véhicule' : 'Ajouter un véhicule') + '</h2><div class="g vehicle-fields">' +
     '<label>Matricule<input id="m" value="' + E(v.m) + '"></label>' +
@@ -401,9 +410,7 @@ function Veh() {
     '<label>Visite technique - Date fin<input type="date" id="vt" value="' + E(v.vt) + '"></label>' +
     '<label>Assurance - Date fin<input type="date" id="as" value="' + E(v.as || (ed ? '' : defaultYearEnd)) + '"></label>' +
     '<label>Taxe / vignette - Date fin<input type="date" id="tx" value="' + E(v.tx || (ed ? '' : defaultYearEnd)) + '"></label>' +
-    '<label id="cil">Carte d’exploitation - Date fin<input type="date" id="ci" value="' + E(v.ci) + '"></label>' +
-    '<label>Prix carburant (DT/L)<input type="number" step="0.001" min="0.001" max="999999999.999" inputmode="decimal" id="vfp" value="' + E(v.pl) + '" placeholder="Défini par l’administrateur"></label>' +
-    '<label>Compteur' + (compteur.editable ? ' initial' : ' actuel') + '<input type="number" step="1" min="1" id="vc" placeholder="Optionnel" value="' + E(compteur.value) + '"' + (compteur.editable ? '' : ' disabled title="Suivi consommation déjà commencé"') + '></label></div>' +
+    '<label id="cil">Carte d’exploitation - Date fin<input type="date" id="ci" value="' + E(v.ci) + '"></label></div>' +
     '<div class="driver-actions"><button class="p" onclick="sv()">' + (ed ? 'Enregistrer' : 'Ajouter') + '</button> <button type="button" onclick="vehicleFormOpen=false;ed=null;R()">Annuler</button></div><div class="err" id="e"></div></dialog>';
   return f
 }
@@ -414,36 +421,10 @@ async function sv() {
   if (S.v.some(x => x.m.toLowerCase() === m.toLowerCase() && x.id !== ed)) { $('#e').textContent = 'Ce matricule existe déjà.'; return }
   const current = ed ? vf(ed) : null;
   for (const k of ['vt', 'as', 'tx', 'ci']) { const start = current ? current[k + '0'] : ''; if (start && g(k) && g(k) < start) { $('#e').textContent = 'La date de fin doit être après la date de début.'; return } }
-  const compteurState = vehicleCompteurState(ed);
-  const rawCompteur = compteurState.editable ? g('vc') : '';
-  let compteurVal = null;
-  if (rawCompteur !== '') {
-    compteurVal = Number(rawCompteur);
-    if (!Number.isInteger(compteurVal) || compteurVal < 1) { $('#e').textContent = 'Le compteur doit être un nombre entier supérieur ou égal à 1.'; return }
-  }
-  let fuelPrice = null;
-  if (g('vfp') !== '') {
-    fuelPrice = Number(g('vfp'));
-    if (!Number.isFinite(fuelPrice) || fuelPrice <= 0 || fuelPrice > 999999999.999 ||
-        Math.abs(fuelPrice - Number(fuelPrice.toFixed(3))) > 1e-9) {
-      $('#e').textContent = 'Le prix par litre doit être positif et comporter au plus 3 décimales.';
-      return;
-    }
-  }
-  const o = { m, t: g('t'), b: g('b'), c: g('c'), st: normalizeStatut(g('st')), vt: g('vt'), as: g('as'), tx: g('tx'), ci: g('t') === 'Camion' ? g('ci') : '', vt0: current ? current.vt0 : '', as0: current ? current.as0 : '', tx0: current ? current.tx0 : '', ci0: current && g('t') === 'Camion' ? current.ci0 : '', pl: fuelPrice };
+  const o = { m, t: g('t'), b: g('b'), c: g('c'), st: normalizeStatut(g('st')), vt: g('vt'), as: g('as'), tx: g('tx'), ci: g('t') === 'Camion' ? g('ci') : '', vt0: current ? current.vt0 : '', as0: current ? current.as0 : '', tx0: current ? current.tx0 : '', ci0: current && g('t') === 'Camion' ? current.ci0 : '' };
   const chauffeur_id = driverIdFor(o.c); if (o.c && !chauffeur_id) { $('#e').textContent = 'Le chauffeur sélectionné est introuvable. Ajoutez-le dans l’onglet Chauffeurs.'; return }
   const row = vehicleRow(o, chauffeur_id), id = ed, result = await save(() => id ? updateOne('vehicules', id, row) : insertOne('vehicules', row), 'Enregistrement du véhicule', '#e'); if (!result.ok) return;
   if (id) Object.assign(vf(id), appVehicle(result.data)); else S.v.push(appVehicle(result.data));
-  const savedVid = String(result.data.id);
-  if (compteurState.editable && compteurVal !== null) {
-    const existingBaseline = id ? fuelContext(savedVid).baselineRow : null;
-    const fuelRow = { vehicule_id: savedVid, mois: existingBaseline ? existingBaseline.mo : todayISO(), litres: 0, montant: 0, index_debut: null, index_fin: compteurVal };
-    const fuelResult = await save(() => existingBaseline ? updateOne('carburant', existingBaseline.id, fuelRow) : insertOne('carburant', fuelRow), 'Initialisation du compteur');
-    if (fuelResult.ok) {
-      const fx = fuelResult.data, mapped = { id: String(fx.id), v: String(fx.vehicule_id), mo: blank(fx.mois), l: blank(fx.litres), a: blank(fx.montant), i0: blank(fx.index_debut), i1: blank(fx.index_fin) };
-      if (existingBaseline) Object.assign(existingBaseline, mapped); else S.f.push(mapped);
-    }
-  }
   ed = null; vehicleFormOpen = false; R()
 }
 async function dv(id) {
@@ -524,27 +505,34 @@ async function xr(id, k) {
 }
 const todayISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') };
 const fuelDate = mo => mo ? String(mo).slice(0, 10) : '';
-const fmtFuelDate = mo => { const d = fuelDate(mo); return d.length === 10 ? fmt(d) : d.split('-').reverse().join('/') };
-const inFuelPeriod = x => {
-  const d = fuelDate(x.mo);
-  if (!d) return !fFrom && !fTo;
-  if (d.length === 7) return (!fFrom || d >= fFrom.slice(0, 7)) && (!fTo || d <= fTo.slice(0, 7));
-  return (!fFrom || d >= fFrom) && (!fTo || d <= fTo);
+const fuelMonth = mo => mo ? String(mo).slice(0, 7) : '';
+const fmtFuelMonth = mo => {
+  const m = fuelMonth(mo);
+  return /^\d{4}-\d{2}$/.test(m) ? m.slice(5, 7) + '/' + m.slice(0, 4) : (mo || '—');
 };
+const fmtFuelDate = mo => {
+  const d = fuelDate(mo);
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) ? fmt(d) : fmtFuelMonth(mo);
+};
+const inFuelMonth = x => !fMonth || fuelMonth(x.mo) === fMonth;
 const filteredFuel = () => {
   const asc = S.f.filter(x => x.v === cur).sort((a, b) => a.mo.localeCompare(b.mo));
-  const withPeriod = asc.map((x, i) => ({
-    x,
-    p: i > 0
-      ? fmtFuelDate(asc[i - 1].mo) + ' → ' + fmtFuelDate(x.mo)
-      : (x.i0 !== '' && x.i0 != null ? fmtFuelDate(x.mo) + ' → ' + fmtFuelDate(x.mo) : fmtFuelDate(x.mo))
-  }));
-  return withPeriod.filter(item => inFuelPeriod(item.x)).reverse();
+  const withPeriod = asc.map((x, i) => {
+    const next = i < asc.length - 1 ? asc[i + 1] : null;
+    const standalone = !next && i === 0 && x.i0 !== '' && x.i0 != null && x.i1 !== '' && x.i1 != null;
+    const i0 = next ? x.i1 : (standalone ? x.i0 : '');
+    const i1 = next ? next.i1 : x.i1;
+    const k = (i0 !== '' && i0 != null && i1 !== '' && i1 != null && (next || standalone)) ? Number(i1) - Number(i0) : null;
+    const p = next
+      ? fmtFuelDate(x.mo) + ' → ' + fmtFuelDate(next.mo)
+      : (standalone ? fmtFuelDate(x.mo) + ' → ' + fmtFuelDate(x.mo) : fmtFuelDate(x.mo));
+    return { x, m: fmtFuelMonth(x.mo), p, i0, i1, km: k };
+  });
+  return withPeriod.filter(item => inFuelMonth(item.x)).reverse();
 };
 function fuelContext(vid) {
   const last = S.f.filter(x => x.v === vid && x.i1 !== '' && x.i1 != null).sort((a, b) => b.mo.localeCompare(a.mo))[0] || null;
-  const baselineRow = last && (last.i0 === '' || last.i0 == null) && !(Number(last.l) > 0) ? last : null;
-  return { last, baselineRow, isFirst: !last, startIdx: last ? last.i1 : '' };
+  return { last, isFirst: !last, startIdx: last ? last.i1 : '' };
 }
 function updateLitresPreview() {
   const el = $('#litresPreview'); if (!el) return;
@@ -552,72 +540,137 @@ function updateLitresPreview() {
   el.textContent = m > 0 && p > 0 ? ' · ' + money(m / p) + ' L' : '';
 }
 const fmtIdx = v => (v === '' || v == null) ? '—' : Math.round(Number(v)).toLocaleString('fr-FR');
+function rawUnitPrice(x) {
+  return Number(x.l) > 0 && x.a !== '' && x.a != null ? String(Number((Number(x.a) / Number(x.l)).toFixed(3))) : '';
+}
+function parseFuelPrice(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return null;
+  const price = Number(s);
+  if (!Number.isFinite(price) || price <= 0 || price > 999999999.999 ||
+      Math.abs(price - Number(price.toFixed(3))) > 1e-9) {
+    throw new Error('Le prix par litre doit être positif et comporter au plus 3 décimales.');
+  }
+  return price;
+}
+function fuelPriceCell(x, vehicle) {
+  const hasAmount = Number(x.a) > 0;
+  if (!hasAmount) return unitPrice(x);
+  if (currentRole === 'viewer') return unitPrice(x);
+  const hasLitres = Number(x.l) > 0;
+  if (!hasLitres || editFuelPriceId === x.id) {
+    const val = editFuelPriceId === x.id ? rawUnitPrice(x) : (vehicle && vehicle.pl ? vehicle.pl : '');
+    return '<span class="fuel-price-cell"><input type="number" step="0.001" min="0.001" max="999999999.999" inputmode="decimal" class="fuel-price-input" id="fp-' + E(x.id) + '" data-fuel-id="' + E(x.id) + '" value="' + E(val) + '" placeholder="Prix/L"><button type="button" class="s" onclick="saveFuelRowPrice(\'' + x.id + '\')">OK</button>' + (editFuelPriceId === x.id ? '<button type="button" class="s" onclick="editFuelPriceId=null;R()" title="Annuler">×</button>' : '') + '</span>';
+  }
+  return '<span class="fuel-price-cell"><span>' + unitPrice(x) + '</span><button type="button" class="s" onclick="editFuelPriceId=\'' + x.id + '\';R()" title="Modifier le prix par litre">Modifier</button></span>';
+}
+async function saveFuelRowPrice(id) {
+  const x = S.f.find(item => item.id === id);
+  if (!x || !(Number(x.a) > 0)) return;
+  let price;
+  try {
+    price = parseFuelPrice($('#fp-' + id)?.value);
+  } catch (err) {
+    setStatus(err.message);
+    return;
+  }
+  if (price === null) { setStatus('Le prix par litre est obligatoire.'); return }
+  const litres = Number((Number(x.a) / price).toFixed(3));
+  const v = vf(x.v);
+  const shouldSetVehiclePrice = Boolean(v && (v.pl === '' || v.pl == null));
+  const result = await save(async () => {
+    const updatedFuel = await updateOne('carburant', id, { litres });
+    if (shouldSetVehiclePrice) await updateOne('vehicules', v.id, { prix_litre: price });
+    return updatedFuel;
+  }, 'Enregistrement du prix par litre');
+  if (!result.ok) return;
+  x.l = blank(result.data.litres);
+  if (shouldSetVehiclePrice) v.pl = String(price);
+  editFuelPriceId = null;
+  R();
+}
+async function saveVehicleFuelPrice() {
+  const v = vf(cur);
+  if (!v) return;
+  let price;
+  try {
+    price = parseFuelPrice($('#vehFuelPrice')?.value);
+  } catch (err) {
+    setStatus(err.message);
+    return;
+  }
+  const result = await save(() => updateOne('vehicules', v.id, { prix_litre: price }), 'Enregistrement du prix par litre');
+  if (!result.ok) return;
+  v.pl = blank(result.data.prix_litre);
+  R();
+}
 function Fuel(full = false) {
   if (!S.v.length) return '<div class="c m">Ajoutez d’abord un véhicule.</div>';
-  const today = todayISO();
-  const { last, isFirst, startIdx } = fuelContext(cur);
-  const hint = isFirst ? '1er relevé : compteur initial' : 'Index précédent : ' + fmtIdx(startIdx);
-  const periodInfo = isFirst ? 'Date : ' + fmt(today) : 'Période : ' + fmtFuelDate(last.mo) + ' → ' + fmt(today);
+  const today = todayISO(), v = vf(cur);
+  const { startIdx } = fuelContext(cur);
+  const hint = startIdx !== '' ? 'Index précédent : ' + fmtIdx(startIdx) : 'Kilométrage actuel';
+  const defaultMonth = fMonth || today.slice(0, 7);
+  const defaultPrice = v && v.pl !== '' && v.pl != null ? v.pl : '';
   const dialog = fuelFormOpen ? '<dialog id="fuelDialog" class="driver-dialog" oncancel="fuelFormOpen=false;R()"><h2>Consommation</h2><div class="g fuel-fields">' +
-    (isFirst ? '' : '<label>Montant (DT)<input type="number" step="0.001" min="0" id="fm" oninput="updateLitresPreview()"></label><label>Prix par litre (DT/L)<input type="number" step="0.001" min="0" id="fa" oninput="updateLitresPreview()"></label>') +
+    '<label>Mois<input type="month" id="fmo" value="' + E(defaultMonth) + '"></label>' +
+    '<label>Montant (DT)<input type="number" step="0.001" min="0" id="fm" oninput="updateLitresPreview()"></label>' +
+    '<label>Prix par litre (DT/L)<input type="number" step="0.001" min="0" id="fa" value="' + E(defaultPrice) + '" oninput="updateLitresPreview()"></label>' +
     '<label>Compteur<input type="number" step="1" min="1" id="fc" placeholder="' + E(hint) + '"></label></div>' +
-    '<div class="m" style="margin-top:8px;font-size:12px">' + E(periodInfo) + ' · ' + E(hint) + '<span id="litresPreview"></span></div>' +
+    '<div class="m" style="margin-top:8px;font-size:12px">' + E(hint) + '<span id="litresPreview"></span></div>' +
     '<div class="driver-actions"><button class="p" onclick="sf()">Enregistrer</button> <button type="button" onclick="fuelFormOpen=false;R()">Annuler</button></div><div class="err" id="e2"></div></dialog>' : '';
   const rows = filteredFuel();
   const tl = rows.reduce((s, { x }) => s + (Number(x.l) || 0), 0), ta = rows.reduce((s, { x }) => s + (Number(x.a) || 0), 0);
-  const periodControls = '<label class="period-field"><span>Du</span><input type="date" value="' + E(fFrom) + '" onchange="fFrom=this.value;R()"></label><label class="period-field"><span>Au</span><input type="date" value="' + E(fTo) + '" onchange="fTo=this.value;R()"></label>' + (fFrom || fTo ? '<button type="button" class="s" onclick="fFrom=\'\';fTo=\'\';R()">Tout</button>' : '');
+  const monthControls = '<label class="period-field"><span>Mois</span><input type="month" id="fuelMonthFilter" value="' + E(fMonth) + '" onchange="fMonth=this.value;R()"></label>' + (fMonth ? '<button type="button" class="s" onclick="fMonth=\'\';R()">Tous</button>' : '');
+  const priceControl = currentRole === 'viewer' ? '' : '<label class="period-field"><span>Prix/L</span><input type="number" step="0.001" min="0.001" max="999999999.999" inputmode="decimal" id="vehFuelPrice" class="fuel-price-input" value="' + E(defaultPrice) + '" placeholder="DT/L"></label><button type="button" class="s" onclick="saveVehicleFuelPrice()">OK</button>';
   const cardAttrs = full ? 'class="c"' : 'class="c fiche-preview-card" onclick="openFicheSection(event,\'fuel\')" title="Cliquer pour ouvrir en pleine page"';
-  return '<div ' + cardAttrs + '><div class="section-head"><h2>Suivi consommation <span class="count-pill">' + rows.length + '</span></h2><div class="section-meta">' + periodControls + '<span class="summary-pill">Total : <b>' + money(tl) + ' L</b> · <b>' + money(ta) + ' DT</b> · <b>' + rows.reduce((s, { x }) => s + (km(x) || 0), 0).toLocaleString('fr-FR') + ' km</b></span>' + exportBtn('exportFuelExcel()', !rows.length, 'Exporter le suivi carburant en Excel') + '<button type="button" class="p" onclick="fuelFormOpen=true;R()">Ajouter une consommation</button>' + (full ? '' : expandBtn('fuel')) + '</div></div>' +
-    (rows.length ? '<div class="sc"><table><tr><th>Période</th><th>Véhicule</th><th>Litres</th><th>Prix/L</th><th>Coût total</th><th>Index début</th><th>Compteur</th><th>Km</th><th>L/100 km</th><th></th></tr>' +
-      rows.map(({ x, p }) => '<tr><td style="white-space:nowrap">' + E(p) + '</td><td>' + E(vn(x.v)) + '</td><td>' + (Number(x.l) > 0 ? money(x.l) : '—') + '</td><td>' + unitPrice(x) + '</td><td>' + (Number(x.a) > 0 ? money(x.a) : '—') + '</td><td>' + fmtIdx(x.i0) + '</td><td>' + fmtIdx(x.i1) + '</td><td>' + kmc(x) + '</td><td>' + lc(x) + '</td><td><button class="s" onclick="xr(\'' + x.id + '\',\'f\')">' + (dl === x.id ? 'Confirmer ?' : 'Suppr.') + '</button></td></tr>').join('') + '</table></div>' : '<div class="m">Aucune donnée.</div>') + '</div>' + dialog
+  return '<div ' + cardAttrs + '><div class="section-head"><h2>Suivi consommation <span class="count-pill">' + rows.length + '</span></h2><div class="section-meta">' + monthControls + priceControl + '<span class="summary-pill">Total : <b>' + money(tl) + ' L</b> · <b>' + money(ta) + ' DT</b> · <b>' + rows.reduce((s, item) => s + (item.km || 0), 0).toLocaleString('fr-FR') + ' km</b></span>' + exportBtn('exportFuelExcel()', !rows.length, 'Exporter le suivi carburant en Excel') + '<button type="button" class="p" onclick="fuelFormOpen=true;R()">Ajouter une consommation</button>' + (full ? '' : expandBtn('fuel')) + '</div></div>' +
+    (rows.length ? '<div class="sc"><table><tr><th>Mois</th><th>Période</th><th>Véhicule</th><th>Litres</th><th>Prix/L</th><th>Coût total</th><th>Index début</th><th>Compteur</th><th>Km</th><th>L/100 km</th><th></th></tr>' +
+      rows.map(({ x, m, p, i0, i1, km: k }) => '<tr><td style="white-space:nowrap">' + E(m) + '</td><td style="white-space:nowrap">' + E(p) + '</td><td>' + E(vn(x.v)) + '</td><td>' + (Number(x.l) > 0 ? money(x.l) : '—') + '</td><td>' + fuelPriceCell(x, v) + '</td><td>' + (Number(x.a) > 0 ? money(x.a) : '—') + '</td><td>' + fmtIdx(i0) + '</td><td>' + fmtIdx(i1) + '</td><td>' + fmtKm(k) + '</td><td>' + fmtL100(x, k) + '</td><td><button class="s" onclick="xr(\'' + x.id + '\',\'f\')">' + (dl === x.id ? 'Confirmer ?' : 'Suppr.') + '</button></td></tr>').join('') + '</table></div>' : '<div class="m">Aucune donnée.</div>') + '</div>' + dialog
 }
 function exportFuelExcel() {
   const L = filteredFuel();
   if (!L.length) return;
   const rows = [
-    ['Période', 'Véhicule', 'Litres', 'Prix/L (DT)', 'Coût total (DT)', 'Index début', 'Compteur', 'Km', 'L/100 km'],
-    ...L.map(({ x, p }) => {
-      const k = km(x), lit = Number(x.l), amt = Number(x.a);
+    ['Mois', 'Période', 'Véhicule', 'Litres', 'Prix/L (DT)', 'Coût total (DT)', 'Index début', 'Compteur', 'Km', 'L/100 km'],
+    ...L.map(({ x, m, p, i0, i1, km: k }) => {
+      const lit = Number(x.l), amt = Number(x.a);
       const up = lit > 0 && x.a !== '' && x.a != null ? Number((amt / lit).toFixed(3)) : '';
       const l100 = k > 0 && lit > 0 ? Number((lit / k * 100).toFixed(2)) : '';
-      return [p, vn(x.v), lit > 0 ? lit : '', up, amt > 0 ? amt : '', x.i0 === '' || x.i0 == null ? '' : Math.round(Number(x.i0)), x.i1 === '' || x.i1 == null ? '' : Math.round(Number(x.i1)), k === null ? '' : Math.round(k), l100];
+      return [m, p, vn(x.v), lit > 0 ? lit : '', up, amt > 0 ? amt : '', i0 === '' || i0 == null ? '' : Math.round(Number(i0)), i1 === '' || i1 == null ? '' : Math.round(Number(i1)), k === null ? '' : Math.round(k), l100];
     })
   ];
-  const suffix = (fFrom ? '-du-' + fFrom : '') + (fTo ? '-au-' + fTo : '');
+  const suffix = fMonth ? '-' + fMonth : '';
   downloadXlsx('suivi-carburant-' + slug(vn(cur)) + suffix + '-' + todayISO() + '.xlsx', 'Suivi consommation', rows);
 }
-const km = x => (x.i0 === '' || x.i1 === '' || x.i0 == null || x.i1 == null) ? null : Number(x.i1) - Number(x.i0);
-const kmc = x => km(x) === null ? '—' : km(x).toLocaleString('fr-FR');
-const lc = x => { const k = km(x); return k > 0 && Number(x.l) > 0 ? money(Number(x.l) / k * 100) : '—' };
+const fmtKm = k => k === null ? '—' : k.toLocaleString('fr-FR');
+const fmtL100 = (x, k) => k > 0 && Number(x.l) > 0 ? money(Number(x.l) / k * 100) : '—';
 const unitPrice = x => Number(x.l) > 0 && x.a !== '' && x.a != null ? money(Number(x.a) / Number(x.l)) : '—';
 async function sf() {
   const g = i => { const el = $('#' + i); return el ? el.value.trim() : '' };
   const vid = cur, today = todayISO();
-  const { baselineRow, isFirst, startIdx } = fuelContext(vid);
+  const { startIdx } = fuelContext(vid);
   const index_debut = startIdx !== '' ? Number(startIdx) : null;
-  if (isFirst) {
-    if (g('fc') === '') { $('#e2').textContent = 'Le compteur est obligatoire.'; return }
-  } else {
-    if (g('fm') === '' || g('fa') === '' || g('fc') === '') { $('#e2').textContent = 'Montant, prix par litre et compteur sont obligatoires.'; return }
-  }
+  if (g('fm') === '' || g('fa') === '' || g('fc') === '') { $('#e2').textContent = 'Montant, prix par litre et compteur sont obligatoires.'; return }
   let montant, prixParLitre, compteur;
   try {
-    montant = g('fm') === '' ? 0 : nullNumber(g('fm'));
-    prixParLitre = g('fa') === '' ? 0 : nullNumber(g('fa'));
+    montant = nullNumber(g('fm'));
+    prixParLitre = nullNumber(g('fa'));
     compteur = nullNumber(g('fc'));
   } catch (err) { $('#e2').textContent = err.message; return }
-  if (montant < 0 || prixParLitre < 0) { $('#e2').textContent = 'Les valeurs numériques doivent être positives ou nulles.'; return }
+  if (montant < 0 || prixParLitre <= 0) { $('#e2').textContent = 'Le montant doit être positif ou nul et le prix par litre supérieur à 0.'; return }
   if (!Number.isInteger(compteur) || compteur < 1) { $('#e2').textContent = 'Le compteur doit être un nombre entier supérieur ou égal à 1.'; return }
-  if (!isFirst && prixParLitre <= 0) { $('#e2').textContent = 'Le prix par litre doit être supérieur à 0.'; return }
   if (index_debut !== null && compteur < index_debut) { $('#e2').textContent = 'Le compteur doit être supérieur ou égal au dernier index (' + index_debut + ').'; return }
-  const litres = isFirst ? 0 : Number((montant / prixParLitre).toFixed(3));
-  const updateTarget = baselineRow && fuelDate(baselineRow.mo) === today ? baselineRow : null;
-  const sameDateExists = !updateTarget && S.f.some(x => x.v === vid && x.mo === today);
-  const moisVal = sameDateExists ? today + 'T' + new Date().toTimeString().slice(0, 8) : today;
+  const monthInput = g('fmo');
+  const selectedMonth = /^\d{4}-\d{2}$/.test(monthInput) ? monthInput : (fMonth || today.slice(0, 7));
+  const baseDate = selectedMonth === today.slice(0, 7) ? today : selectedMonth + '-01';
+  const sameDateExists = S.f.some(x => x.v === vid && fuelDate(x.mo) === baseDate);
+  let moisVal = sameDateExists ? baseDate + 'T' + new Date().toTimeString().slice(0, 8) : baseDate;
+  if (S.f.some(x => x.v === vid && x.mo === moisVal)) moisVal = baseDate + 'T' + new Date().toISOString().slice(11, 24);
+  const litres = Number((montant / prixParLitre).toFixed(3));
   const row = { vehicule_id: vid, mois: moisVal, litres, montant, index_debut, index_fin: compteur };
-  const result = await save(() => updateTarget ? updateOne('carburant', updateTarget.id, row) : insertOne('carburant', row), 'Enregistrement du carburant', '#e2'); if (!result.ok) return;
+  const result = await save(() => insertOne('carburant', row), 'Enregistrement du carburant', '#e2'); if (!result.ok) return;
   const x = result.data, mapped = { id: String(x.id), v: String(x.vehicule_id), mo: blank(x.mois), l: blank(x.litres), a: blank(x.montant), i0: blank(x.index_debut), i1: blank(x.index_fin) };
-  if (updateTarget) Object.assign(updateTarget, mapped); else S.f.push(mapped); fuelFormOpen = false; R()
+  S.f.push(mapped); fuelFormOpen = false; R()
 }
 const fid = t => { const s = (t || '').trim().toLowerCase(); const v = S.v.find(x => x.m.toLowerCase() === s); return v ? v.id : '' };
 const vdl = () => '<datalist id="vl">' + vs().map(v => '<option value="' + E(v.m) + '">' + E(v.b) + '</option>').join('') + '</datalist>';
@@ -777,7 +830,7 @@ async function sd() {
   if (id) { const o = S.d.find(x => x.id === id), old = o.n; S.v.forEach(v => { if (v.c === old) v.c = n }); o.n = blank(result.data.nom); o.p = blank(result.data.telephone); o.email = blank(result.data.email) } else S.d.push({ id: String(result.data.id), n: blank(result.data.nom), p: blank(result.data.telephone), email: blank(result.data.email) });
   edd = null; driverFormOpen = false; R()
 }
-function pick(e) { const i = fid(e.value); if (i) { cur = i; edr = null; dl = null; repairFormOpen = false; fuelFormOpen = false; R() } }
+function pick(e) { const i = fid(e.value); if (i) { cur = i; edr = null; dl = null; editFuelPriceId = null; repairFormOpen = false; fuelFormOpen = false; R(); refreshFuel() } }
 function Fiche() {
   if (!S.v.length) return '<div class="c m">Ajoutez d’abord un véhicule.</div>';
   const v = vf(cur);
@@ -788,7 +841,7 @@ function Fiche() {
     return '<div class="fiche-layout"><div class="c fiche-full-bar"><div class="fiche-full-left"><button type="button" class="s fiche-back-btn" onclick="ficheSection=null;R()">← Retour à la fiche</button><span class="plate-badge">' + E(v.m) + '</span><span class="tag">' + E(v.t) + '</span><span class="tag">' + E(v.b) + '</span></div>' + search + '</div><div class="fiche-full-page">' + sectionHtml + '</div></div>';
   }
   const info = '<section class="c fiche-vehicle-card"><div class="fiche-top-bar"><div class="fiche-identity"><span class="plate-badge">' + E(v.m) + '</span><div class="fiche-tags"><span class="tag">' + E(v.t) + '</span><span class="tag">' + E(v.b) + '</span></div>' + statusButtons(v) + '<div class="fiche-driver-inline"><span class="m">Chauffeur :</span>' + dc(v.c) + '</div></div><div class="fiche-top-actions">' + search + '<div class="fiche-btn-group"><button class="s" onclick="ed=\'' + v.id + '\';vehicleFormOpen=true;R()">Modifier</button> <button class="s" onclick="dv(\'' + v.id + '\')">' + (dl === v.id ? 'Confirmer ?' : 'Supprimer') + '</button></div></div></div><div class="fiche-docs-list">' + docsOf(v).map(d => '<div class="fiche-document"><span class="fiche-doc-name">' + E(d[0]) + '</span>' + badge(d[1], d[2]) + '</div>').join('') + '</div></section>';
-  return '<div class="fiche-layout">' + info + '<div class="fiche-data-grid">' + Rep(false) + Fuel(false) + '</div></div>'
+  return '<div class="fiche-layout">' + info + '<div class="fiche-data-grid">' + Fuel(false) + Rep(false) + '</div></div>'
 }
 const fmtDateTime = iso => {
   if (!iso) return '—';
@@ -830,7 +883,7 @@ function Hist() {
     (L.length ? '<div class="sc"><table><tr><th>Date & heure</th><th>Action</th><th>Type</th><th>Élément</th><th>Détails</th><th></th></tr>' +
       L.map(x => {
         const linked = x.en === 'Véhicule' && x.rid && vf(x.rid);
-        const itemCell = linked ? '<button class="s plate-btn" onclick="cur=\'' + x.rid + '\';ficheSection=null;tab=\'fiche\';R();scrollTo(0,0)">' + E(x.lb) + '</button>' : '<b>' + E(x.lb || '—') + '</b>';
+        const itemCell = linked ? '<button class="s plate-btn" onclick="openVehicleFiche(\'' + x.rid + '\')">' + E(x.lb) + '</button>' : '<b>' + E(x.lb || '—') + '</b>';
         return '<tr><td style="white-space:nowrap">' + E(fmtDateTime(x.at)) + '</td><td>' + actionBadge(x.ac) + '</td><td><span class="tag">' + E(x.en) + '</span></td><td>' + itemCell + '</td><td>' + (x.dt ? E(x.dt) : '<span class="no">—</span>') + '</td><td><button class="s" onclick="xh(\'' + x.id + '\')">' + (dl === 'h:' + x.id ? 'Confirmer ?' : 'Suppr.') + '</button></td></tr>';
       }).join('') + '</table></div>' : '<div class="m">Aucune modification enregistrée.</div>') + '</div>';
 }
@@ -896,6 +949,8 @@ if (typeof window !== 'undefined' && window.addEventListener) {
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && (rowMenu || statusFilterOpen || statusMenu)) { closeDashMenus(); R(); return }
   const t = e.target; if (e.key !== 'Enter' || !t.matches || !t.matches('input,select') || t.getAttribute('list')) return;
+  if (t.id === 'vehFuelPrice') { e.preventDefault(); saveVehicleFuelPrice(); return }
+  if (t.dataset && t.dataset.fuelId) { e.preventDefault(); saveFuelRowPrice(t.dataset.fuelId); return }
   const c = t.closest('.c,dialog'); if (!c) return;
   const f = [...c.querySelectorAll('input,select')].filter(x => x.offsetParent !== null && !x.disabled && !x.getAttribute('list'));
   const i = f.indexOf(t); if (i < 0) return;
